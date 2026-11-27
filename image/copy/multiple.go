@@ -16,6 +16,7 @@ import (
 	"go.podman.io/image/v5/docker/reference"
 	"go.podman.io/image/v5/internal/image"
 	internalManifest "go.podman.io/image/v5/internal/manifest"
+	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/set"
 	"go.podman.io/image/v5/manifest"
 	"go.podman.io/image/v5/pkg/compression"
@@ -274,15 +275,23 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 	// Determine if we're allowed to modify the manifest list.
 	// If we can, set to the empty string. If we can't, set to the reason why.
 	// Compare, and perhaps keep in sync with, the version in copySingleImage.
-	cannotModifyManifestListReason := ""
+	cannotModifyManifestListReason := "" // Still allows storing the same manifest using a different digest
+	cannotChangeManifestDigestReason := ""
 	if len(sigs) > 0 {
 		cannotModifyManifestListReason = "Would invalidate signatures; consider removing them from the multi-platform list"
+		// Not cannotChangeManifestDigestReason: as long as the manifest _matches_ the digest in the
+		// signature, we can store it using a different digest.
 	}
 	if destIsDigestedReference {
 		cannotModifyManifestListReason = "Destination specifies a digest"
+		// Not cannotChangeManifestDigestReason: the destination digest might use a different algorithm
+		// than the source one (if the user really wanted to compute it in advance)
 	}
 	if c.options.PreserveDigests {
 		cannotModifyManifestListReason = "Instructed to preserve digests"
+		if manifestList.SourceDigest != "" {
+			cannotChangeManifestDigestReason = cannotModifyManifestListReason
+		}
 	}
 
 	// Determine if we'll need to convert the manifest list to a different format.
@@ -322,7 +331,10 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 			logrus.Debugf("Copying instance %s (%d/%d)", instance.sourceDigest, copyCount, copyLen)
 			c.Printf("Copying image %s (%d/%d)\n", instance.sourceDigest, copyCount, copyLen)
 			unparsedInstance := image.UnparsedInstance(c.rawSource, &instanceOpList[i].sourceDigest)
-			updated, err := c.copySingleImage(ctx, unparsedInstance, &instanceOpList[i].sourceDigest, copySingleImageOptions{requireCompressionFormatMatch: instance.copyForceCompressionFormat})
+			updated, err := c.copySingleImage(ctx, unparsedInstance, &instanceOpList[i].sourceDigest, copySingleImageOptions{
+				cannotChangeManifestDigestInParentReason: cannotModifyManifestListReason,
+				requireCompressionFormatMatch:            instance.copyForceCompressionFormat,
+			})
 			if err != nil {
 				return nil, fmt.Errorf("copying image %d/%d from manifest list: %w", copyCount, copyLen, err)
 			}
@@ -341,9 +353,10 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 			c.Printf("Replicating image %s (%d/%d)\n", instance.sourceDigest, copyCount, copyLen)
 			unparsedInstance := image.UnparsedInstance(c.rawSource, &instanceOpList[i].sourceDigest)
 			updated, err := c.copySingleImage(ctx, unparsedInstance, &instanceOpList[i].sourceDigest, copySingleImageOptions{
-				requireCompressionFormatMatch: true,
-				compressionFormat:             &instance.cloneCompressionVariant.Algorithm,
-				compressionLevel:              instance.cloneCompressionVariant.Level,
+				cannotChangeManifestDigestInParentReason: cannotModifyManifestListReason,
+				requireCompressionFormatMatch:            true,
+				compressionFormat:                        &instance.cloneCompressionVariant.Algorithm,
+				compressionLevel:                         instance.cloneCompressionVariant.Level,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("replicating image %d/%d from manifest list: %w", copyCount, copyLen, err)
@@ -414,7 +427,13 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 		}
 
 		// Save the manifest list.
-		err = c.dest.PutManifest(ctx, attemptedManifestList, nil)
+		_, err = c.dest.PutManifestWithOptions(ctx, attemptedManifestList, attemptedList.MIMEType(), private.PutManifestOptions{
+			Digests: c.options.digestOptions,
+
+			IsInstance:               false,
+			OriginalDigest:           manifestList.SourceDigest,
+			CannotChangeDigestReason: cannotChangeManifestDigestReason,
+		})
 		if err != nil {
 			logrus.Debugf("Upload of manifest list type %s failed: %v", thisListType, err)
 			errs = append(errs, fmt.Sprintf("%s(%v)", thisListType, err))
