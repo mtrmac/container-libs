@@ -1,10 +1,37 @@
 package docker
 
 import (
+	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
+
+func TestIterateAuthHeader(t *testing.T) {
+	for _, c := range []struct {
+		headers  http.Header
+		expected []challenge
+	}{
+		{http.Header{}, nil},
+		{http.Header{http.CanonicalHeaderKey("non-www-authenticate"): {"value"}}, nil},
+		{
+			http.Header{http.CanonicalHeaderKey("WWW-Authenticate"): {"a b=c"}},
+			[]challenge{{Scheme: "a", Parameters: map[string]string{"b": "c"}}},
+		},
+		{
+			http.Header{http.CanonicalHeaderKey("WWW-Authenticate"): {"a b=c", "d e=f"}},
+			[]challenge{
+				{Scheme: "a", Parameters: map[string]string{"b": "c"}},
+				{Scheme: "d", Parameters: map[string]string{"e": "f"}},
+			},
+		},
+	} {
+		seq := iterateAuthHeader(c.headers)
+		res := slices.Collect(seq)
+		assert.Equal(t, c.expected, res)
+	}
+}
 
 // This is just a smoke test for the common expected header formats,
 // by no means comprehensive.
