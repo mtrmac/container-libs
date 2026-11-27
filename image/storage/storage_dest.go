@@ -1670,7 +1670,7 @@ func (s *storageImageDestination) PutManifestWithOptions(ctx context.Context, ma
 	if s.manifest == nil { // Make sure PutManifestWithOptions can never succeed with s.manifest == nil
 		s.manifest = []byte{}
 	}
-	s.manifestMIMEType = manifest.GuessMIMEType(s.manifest)
+	s.manifestMIMEType = manifestMIMEType
 	s.manifestDigest = digest
 	return returnedDigest, nil
 }

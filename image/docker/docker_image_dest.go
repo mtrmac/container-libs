@@ -520,22 +520,22 @@ func (d *dockerImageDestination) PutManifestWithOptions(ctx context.Context, man
 		}
 	}
 
-	if err := d.uploadManifest(ctx, manifestBytes, refTail); err != nil {
+	if err := d.uploadManifest(ctx, manifestBytes, manifestMIMEType, refTail); err != nil {
 		return "", err
 	}
 	return returnedDigest, nil
 }
 
-// uploadManifest writes manifest to tagOrDigest.
-func (d *dockerImageDestination) uploadManifest(ctx context.Context, m []byte, tagOrDigest string) error {
+// uploadManifest writes (manifestBytes, manifestMIMEType) to tagOrDigest.
+func (d *dockerImageDestination) uploadManifest(ctx context.Context, manifestBytes []byte, manifestMIMEType string,
+	tagOrDigest string,
+) error {
 	path := fmt.Sprintf(manifestPath, reference.Path(d.ref.ref), tagOrDigest)
 
-	headers := map[string][]string{}
-	mimeType := manifest.GuessMIMEType(m)
-	if mimeType != "" {
-		headers["Content-Type"] = []string{mimeType}
+	headers := map[string][]string{
+		"Content-Type": {manifestMIMEType},
 	}
-	res, err := d.c.makeRequest(ctx, http.MethodPut, path, headers, bytes.NewReader(m), v2Auth, nil)
+	res, err := d.c.makeRequest(ctx, http.MethodPut, path, headers, bytes.NewReader(manifestBytes), v2Auth, nil)
 	if err != nil {
 		return err
 	}
@@ -822,7 +822,7 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 		return err
 	}
 	logrus.Debugf("Uploading sigstore attachment manifest")
-	return d.uploadManifest(ctx, manifestBlob, attachmentTag)
+	return d.uploadManifest(ctx, manifestBlob, imgspecv1.MediaTypeImageManifest, attachmentTag)
 }
 
 func layerMatchesSigstoreSignature(layer imgspecv1.Descriptor, mimeType string,

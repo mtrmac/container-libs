@@ -177,6 +177,9 @@ func (d *Destination) PutManifestWithOptions(ctx context.Context, manifestBytes 
 	}
 	// We do not bother with types.ManifestTypeRejectedError; our .SupportedManifestMIMETypes() above is already providing only one alternative,
 	// so the caller trying a different manifest kind would be pointless.
+	if manifestMIMEType != manifest.DockerV2Schema2MediaType {
+		return "", errors.New("unsupported manifest type, need a Docker schema 2 manifest")
+	}
 	var man manifest.Schema2
 	if err := json.Unmarshal(manifestBytes, &man); err != nil {
 		return "", fmt.Errorf("parsing manifest: %w", err)
