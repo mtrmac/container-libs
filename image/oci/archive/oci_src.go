@@ -122,12 +122,16 @@ func (s *ociArchiveImageSource) Close() error {
 	return s.unpackedSrc.Close()
 }
 
-// GetManifest returns the image's manifest along with its MIME type (which may be empty when it can't be determined but the manifest is available).
+// GetManifestWithDetails returns the image's manifest and related metadata.
 // It may use a remote (= slow) service.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to retrieve (when the primary manifest is a manifest list);
 // this never happens if the primary manifest is not a manifest list (e.g. if the source never returns manifest lists).
-func (s *ociArchiveImageSource) GetManifest(ctx context.Context, instanceDigest *digest.Digest) ([]byte, string, error) {
-	return s.unpackedSrc.GetManifest(ctx, instanceDigest)
+//
+// WARNING: This is a raw access to the data as provided by the source; if the reference contains a digest, or instanceDigest is set,
+// callers must enforce the digest match themselves, typically by using image.UnparsedInstance to access the manifest instead
+// of calling this directly. (Compare the generic warning applicable to all of the [ImageSource] interface.)
+func (s *ociArchiveImageSource) GetManifestWithDetails(ctx context.Context, instanceDigest *digest.Digest) (private.ManifestDetails, error) {
+	return s.unpackedSrc.GetManifestWithDetails(ctx, instanceDigest)
 }
 
 // HasThreadSafeGetBlob indicates whether GetBlob can be executed concurrently.

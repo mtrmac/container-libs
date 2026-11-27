@@ -51,8 +51,7 @@ type dockerImageSource struct {
 	physicalRef dockerReference // The actual reference we are accessing (possibly a mirror). This must satisfy !isUnknownDigest
 	c           *dockerClient
 	// State
-	cachedManifest         []byte // nil if not loaded yet
-	cachedManifestMIMEType string // Only valid if cachedManifest != nil
+	cachedManifest *private.ManifestDetails // nil if not loaded yet. If set, SourceDigest is always populated.
 
 	// Mirror fallback: when a blob fetch fails with a fallback-worthy error,
 	// try remaining pull sources before giving up. Protected by mirrorMu.
@@ -279,31 +278,42 @@ func simplifyContentType(contentType string) string {
 	return mimeType
 }
 
-// GetManifest returns the image's manifest along with its MIME type (which may be empty when it can't be determined but the manifest is available).
+// GetManifestWithDetails returns the image's manifest and related metadata.
 // It may use a remote (= slow) service.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to retrieve (when the primary manifest is a manifest list);
 // this never happens if the primary manifest is not a manifest list (e.g. if the source never returns manifest lists).
-func (s *dockerImageSource) GetManifest(ctx context.Context, instanceDigest *digest.Digest) ([]byte, string, error) {
+//
+// WARNING: This is a raw access to the data as provided by the source; if the reference contains a digest, or instanceDigest is set,
+// callers must enforce the digest match themselves, typically by using image.UnparsedInstance to access the manifest instead
+// of calling this directly. (Compare the generic warning applicable to all of the [ImageSource] interface.)
+func (s *dockerImageSource) GetManifestWithDetails(ctx context.Context, instanceDigest *digest.Digest) (private.ManifestDetails, error) {
 	if instanceDigest != nil {
 		if err := instanceDigest.Validate(); err != nil { // Make sure instanceDigest.String() does not contain any unexpected characters
-			return nil, "", err
+			return private.ManifestDetails{}, err
 		}
-		return s.fetchManifest(ctx, instanceDigest.String())
+		md, err := s.fetchManifest(ctx, instanceDigest.String())
+		if err != nil {
+			return private.ManifestDetails{}, err
+		}
+		md.SourceDigest = *instanceDigest // We know for sure this one works, even if the server did not set the header.
+		return md, nil
 	}
 	err := s.ensureManifestIsLoaded(ctx)
 	if err != nil {
-		return nil, "", err
+		return private.ManifestDetails{}, err
 	}
-	return s.cachedManifest, s.cachedManifestMIMEType, nil
+	return *s.cachedManifest, nil
 }
 
 // fetchManifest fetches a manifest for tagOrDigest.
 // The caller is responsible for ensuring tagOrDigest uses the expected format.
-func (s *dockerImageSource) fetchManifest(ctx context.Context, tagOrDigest string) ([]byte, string, error) {
+// ManifestDetails.SourceDigest is read from the Docker-Content-Digest header,
+// and unset if that header is missing.
+func (s *dockerImageSource) fetchManifest(ctx context.Context, tagOrDigest string) (private.ManifestDetails, error) {
 	return s.c.fetchManifest(ctx, s.physicalRef, tagOrDigest)
 }
 
-// ensureManifestIsLoaded sets s.cachedManifest and s.cachedManifestMIMEType
+// ensureManifestIsLoaded sets s.cachedManifest.
 //
 // ImageSource implementations are not required or expected to do any caching,
 // but because our signatures are “attached” to the manifest digest,
@@ -320,13 +330,37 @@ func (s *dockerImageSource) ensureManifestIsLoaded(ctx context.Context) error {
 		return err
 	}
 
-	manblob, mt, err := s.fetchManifest(ctx, reference)
+	md, err := s.fetchManifest(ctx, reference)
 	if err != nil {
 		return err
 	}
-	// We might validate manblob against the Docker-Content-Digest header here to protect against transport errors.
-	s.cachedManifest = manblob
-	s.cachedManifestMIMEType = mt
+	if md.SourceDigest != "" {
+		// https://github.com/opencontainers/distribution-spec/blob/97274622c11112caa21efb8c52acca3c6b8fa7f1/spec.md?plain=1#L176:
+		// > Most clients MAY ignore the value, but if it is used,
+		// > the client MUST verify the value matches the returned manifest.
+		//
+		// Per our API rules, validating SourceDigest before use is responsibility of our caller,
+		// but let’s comply with the spec.
+		matches, err := manifest.MatchesDigest(md.Bytes, md.SourceDigest)
+		if err != nil {
+			return fmt.Errorf("computing manifest digest: %w", err)
+		}
+		if !matches {
+			return fmt.Errorf("manifest does not match the Docker-Content-Digest header %q", md.SourceDigest)
+		}
+	} else {
+		// https://github.com/opencontainers/distribution-spec/blob/97274622c11112caa21efb8c52acca3c6b8fa7f1/spec.md?plain=1#L207-L212
+		// says the Docker-Content-Digest header is mandatory for HEAD, and if missing,
+		// > the clients can reasonably assume the digest algorithm used is sha256.
+		//
+		// We used GET, not HEAD, but at least until we see otherwise, assume the same holds for GET.
+		sourceDigest, err := manifest.DigestWithAlgorithm(md.Bytes, digest.Canonical)
+		if err != nil {
+			return fmt.Errorf("computing manifest digest: %w", err)
+		}
+		md.SourceDigest = sourceDigest
+	}
+	s.cachedManifest = &md
 	return nil
 }
 
@@ -809,7 +843,7 @@ func (s *dockerImageSource) manifestDigest(ctx context.Context, instanceDigest *
 	if err := s.ensureManifestIsLoaded(ctx); err != nil {
 		return "", err
 	}
-	return manifest.Digest(s.cachedManifest)
+	return s.cachedManifest.SourceDigest, nil
 }
 
 // appendSignaturesFromLookaside implements GetSignaturesWithFormat() from the lookaside location configured in s.c.signatureBase,

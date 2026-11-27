@@ -1322,8 +1322,12 @@ func (u *uncommittedImageSource) Close() error {
 	return nil
 }
 
-func (u *uncommittedImageSource) GetManifest(ctx context.Context, instanceDigest *digest.Digest) ([]byte, string, error) {
-	return u.d.manifest, u.d.manifestMIMEType, nil
+func (u *uncommittedImageSource) GetManifestWithDetails(ctx context.Context, instanceDigest *digest.Digest) (private.ManifestDetails, error) {
+	return private.ManifestDetails{
+		Bytes:        u.d.manifest,
+		MIMEType:     u.d.manifestMIMEType,
+		SourceDigest: u.d.manifestDigest,
+	}, nil
 }
 
 func (u *uncommittedImageSource) GetBlob(ctx context.Context, info types.BlobInfo, cache types.BlobInfoCache) (io.ReadCloser, int64, error) {

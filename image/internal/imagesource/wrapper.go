@@ -85,6 +85,25 @@ func FromPublic(src types.ImageSource) private.ImageSource {
 	}
 }
 
+// GetManifestWithDetails returns the image's manifest and related metadata.
+// It may use a remote (= slow) service.
+// If instanceDigest is not nil, it contains a digest of the specific manifest instance to retrieve (when the primary manifest is a manifest list);
+// this never happens if the primary manifest is not a manifest list (e.g. if the source never returns manifest lists).
+//
+// WARNING: This is a raw access to the data as provided by the source; if the reference contains a digest, or instanceDigest is set,
+// callers must enforce the digest match themselves, typically by using image.UnparsedInstance to access the manifest instead
+// of calling this directly. (Compare the generic warning applicable to all of the [ImageSource] interface.)
+func (w *wrapped) GetManifestWithDetails(ctx context.Context, instanceDigest *digest.Digest) (private.ManifestDetails, error) {
+	m, mt, err := w.GetManifest(ctx, instanceDigest)
+	if err != nil {
+		return private.ManifestDetails{}, err
+	}
+	return private.ManifestDetails{
+		Bytes:    m,
+		MIMEType: mt,
+	}, nil
+}
+
 // GetSignaturesWithFormat returns the image's signatures.  It may use a remote (= slow) service.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to retrieve signatures for
 // (when the primary manifest is a manifest list); this never happens if the primary manifest is not a manifest list

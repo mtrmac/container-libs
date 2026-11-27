@@ -37,14 +37,13 @@ type storageImageSource struct {
 	impl.PropertyMethodsInitialize
 	stubs.NoGetBlobAtInitialize
 
-	imageRef               storageReference
-	image                  *storage.Image
-	systemContext          *types.SystemContext // SystemContext used in GetBlob() to create temporary files
-	metadata               storageImageMetadata
-	cachedManifest         []byte     // A cached copy of the manifest, if already known, or nil
-	cachedManifestMIMEType string     // Valid if cachedManifest != nil
-	getBlobMutex           sync.Mutex // Mutex to sync state for parallel GetBlob executions
-	getBlobMutexProtected  getBlobMutexProtected
+	imageRef              storageReference
+	image                 *storage.Image
+	systemContext         *types.SystemContext // SystemContext used in GetBlob() to create temporary files
+	metadata              storageImageMetadata
+	cachedManifest        *private.ManifestDetails // A cached copy of the manifest, if already known, or nil
+	getBlobMutex          sync.Mutex               // Mutex to sync state for parallel GetBlob executions
+	getBlobMutexProtected getBlobMutexProtected
 }
 
 // getBlobMutexProtected contains storageImageSource data protected by getBlobMutex.
@@ -236,49 +235,74 @@ func (s *storageImageSource) getBlobAndLayerID(digest digest.Digest, layers []st
 	return rc, n, layer.ID, err
 }
 
-// GetManifest() reads the image's manifest.
-func (s *storageImageSource) GetManifest(ctx context.Context, instanceDigest *digest.Digest) (manifestBlob []byte, mimeType string, err error) {
+// GetManifestWithDetails returns the image's manifest and related metadata.
+// It may use a remote (= slow) service.
+// If instanceDigest is not nil, it contains a digest of the specific manifest instance to retrieve (when the primary manifest is a manifest list);
+// this never happens if the primary manifest is not a manifest list (e.g. if the source never returns manifest lists).
+//
+// WARNING: This is a raw access to the data as provided by the source; if the reference contains a digest, or instanceDigest is set,
+// callers must enforce the digest match themselves, typically by using image.UnparsedInstance to access the manifest instead
+// of calling this directly. (Compare the generic warning applicable to all of the [ImageSource] interface.)
+func (s *storageImageSource) GetManifestWithDetails(ctx context.Context, instanceDigest *digest.Digest) (private.ManifestDetails, error) {
 	if instanceDigest != nil {
 		key, err := manifestBigDataKey(*instanceDigest)
 		if err != nil {
-			return nil, "", err
+			return private.ManifestDetails{}, err
 		}
 		blob, err := s.imageRef.transport.store.ImageBigData(s.image.ID, key)
 		if err != nil {
-			return nil, "", fmt.Errorf("reading manifest for image instance %q: %w", *instanceDigest, err)
+			return private.ManifestDetails{}, fmt.Errorf("reading manifest for image instance %q: %w", *instanceDigest, err)
 		}
-		return blob, manifest.GuessMIMEType(blob), err
+		return private.ManifestDetails{
+			Bytes:        blob,
+			MIMEType:     "",
+			SourceDigest: *instanceDigest,
+		}, nil
 	}
 	if s.cachedManifest == nil {
 		// The manifest is stored as a big data item.
 		// Prefer the manifest corresponding to the user-specified digest, if available.
 		if s.imageRef.named != nil {
 			if digested, ok := s.imageRef.named.(reference.Digested); ok {
-				key, err := manifestBigDataKey(digested.Digest())
+				sourceDigest := digested.Digest()
+				key, err := manifestBigDataKey(sourceDigest)
 				if err != nil {
-					return nil, "", err
+					return private.ManifestDetails{}, err
 				}
 				blob, err := s.imageRef.transport.store.ImageBigData(s.image.ID, key)
 				if err != nil && !os.IsNotExist(err) { // os.IsNotExist is true if the image exists but there is no data corresponding to key
-					return nil, "", err
+					return private.ManifestDetails{}, err
 				}
 				if err == nil {
-					s.cachedManifest = blob
+					s.cachedManifest = &private.ManifestDetails{
+						Bytes:        blob,
+						MIMEType:     "",
+						SourceDigest: sourceDigest,
+					}
 				}
 			}
 		}
 		// If the user did not specify a digest, or this is an old image stored before manifestBigDataKey was introduced, use the default manifest.
 		// Note that the manifest may not match the expected digest, and that is likely to fail eventually, e.g. in c/image/image/UnparsedImage.Manifest().
 		if s.cachedManifest == nil {
+			// FIXME: This is racy, ImageDigestBigDataKey can be overwritten between the calls to
+			// ImageBigData and ImageBigDataDigest. We should add a new operation that returns both.
 			cachedBlob, err := s.imageRef.transport.store.ImageBigData(s.image.ID, storage.ImageDigestBigDataKey)
 			if err != nil {
-				return nil, "", err
+				return private.ManifestDetails{}, err
 			}
-			s.cachedManifest = cachedBlob
+			sourceDigest, err := s.imageRef.transport.store.ImageBigDataDigest(s.image.ID, storage.ImageDigestBigDataKey)
+			if err != nil {
+				return private.ManifestDetails{}, err
+			}
+			s.cachedManifest = &private.ManifestDetails{
+				Bytes:        cachedBlob,
+				MIMEType:     "",
+				SourceDigest: sourceDigest,
+			}
 		}
-		s.cachedManifestMIMEType = manifest.GuessMIMEType(s.cachedManifest)
 	}
-	return s.cachedManifest, s.cachedManifestMIMEType, err
+	return *s.cachedManifest, nil
 }
 
 // LayerInfosForCopy() returns the list of layer blobs that make up the root filesystem of

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/opencontainers/go-digest"
+	"go.podman.io/image/v5/internal/manifest"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/signature"
 )
@@ -29,6 +30,25 @@ type Compat struct {
 //	src.Compat = impl.AddCompat(src)
 func AddCompat(src private.ImageSourceInternalOnly) Compat {
 	return Compat{src}
+}
+
+// GetManifest returns the image's manifest along with its MIME type (which may be empty when it can't be determined but the manifest is available).
+// It may use a remote (= slow) service.
+// If instanceDigest is not nil, it contains a digest of the specific manifest instance to retrieve (when the primary manifest is a manifest list);
+// this never happens if the primary manifest is not a manifest list (e.g. if the source never returns manifest lists).
+//
+// WARNING: This is a raw access to the data as provided by the source; if the reference contains a digest, or instanceDigest is set,
+// callers must enforce the digest match themselves, typically by using image.UnparsedInstance to access the manifest instead
+// of calling this directly. (Compare the generic warning applicable to all of the [ImageSource] interface.)
+func (c *Compat) GetManifest(ctx context.Context, instanceDigest *digest.Digest) ([]byte, string, error) {
+	m, err := c.src.GetManifestWithDetails(ctx, instanceDigest)
+	if err != nil {
+		return nil, "", err
+	}
+	if m.MIMEType == "" {
+		m.MIMEType = manifest.GuessMIMEType(m.Bytes) // May still be "", e.g. if the data is not valid JSON.
+	}
+	return m.Bytes, m.MIMEType, nil
 }
 
 // GetSignatures returns the image's signatures.  It may use a remote (= slow) service.

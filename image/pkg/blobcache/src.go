@@ -69,24 +69,36 @@ func (s *blobCacheSource) Close() error {
 	return s.source.Close()
 }
 
-func (s *blobCacheSource) GetManifest(ctx context.Context, instanceDigest *digest.Digest) ([]byte, string, error) {
+// GetManifestWithDetails returns the image's manifest and related metadata.
+// It may use a remote (= slow) service.
+// If instanceDigest is not nil, it contains a digest of the specific manifest instance to retrieve (when the primary manifest is a manifest list);
+// this never happens if the primary manifest is not a manifest list (e.g. if the source never returns manifest lists).
+//
+// WARNING: This is a raw access to the data as provided by the source; if the reference contains a digest, or instanceDigest is set,
+// callers must enforce the digest match themselves, typically by using image.UnparsedInstance to access the manifest instead
+// of calling this directly. (Compare the generic warning applicable to all of the [ImageSource] interface.)
+func (s *blobCacheSource) GetManifestWithDetails(ctx context.Context, instanceDigest *digest.Digest) (private.ManifestDetails, error) {
 	if instanceDigest != nil {
 		filename, err := s.reference.blobPath(*instanceDigest, false)
 		if err != nil {
-			return nil, "", err
+			return private.ManifestDetails{}, err
 		}
 		manifestBytes, err := os.ReadFile(filename)
 		if err == nil {
 			s.cacheHits++
-			return manifestBytes, manifest.GuessMIMEType(manifestBytes), nil
+			return private.ManifestDetails{
+				Bytes:        manifestBytes,
+				MIMEType:     "",
+				SourceDigest: *instanceDigest,
+			}, nil
 		}
 		if !os.IsNotExist(err) {
 			s.cacheErrors++
-			return nil, "", fmt.Errorf("checking for manifest file: %w", err)
+			return private.ManifestDetails{}, fmt.Errorf("checking for manifest file: %w", err)
 		}
 	}
 	s.cacheMisses++
-	return s.source.GetManifest(ctx, instanceDigest)
+	return s.source.GetManifestWithDetails(ctx, instanceDigest)
 }
 
 func (s *blobCacheSource) HasThreadSafeGetBlob() bool {
