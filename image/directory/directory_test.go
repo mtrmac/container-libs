@@ -6,7 +6,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.podman.io/image/v5/manifest"
+	"go.podman.io/image/v5/internal/digests"
+	"go.podman.io/image/v5/internal/imagedestination"
+	"go.podman.io/image/v5/internal/private"
 )
 
 func TestGetPutManifest(t *testing.T) {
@@ -14,14 +16,19 @@ func TestGetPutManifest(t *testing.T) {
 
 	man := []byte("test-manifest")
 	list := []byte("test-manifest-list")
-	md, err := manifest.Digest(man)
+	dest_, err := ref.NewImageDestination(context.Background(), nil)
 	require.NoError(t, err)
-	dest, err := ref.NewImageDestination(context.Background(), nil)
-	require.NoError(t, err)
+	dest := imagedestination.FromPublic(dest_)
 	defer dest.Close()
-	err = dest.PutManifest(context.Background(), man, &md)
+	md, err := dest.PutManifestWithOptions(context.Background(), man, "", private.PutManifestOptions{
+		IsInstance: true,
+		Digests:    digests.CanonicalDefault(),
+	})
 	assert.NoError(t, err)
-	err = dest.PutManifest(context.Background(), list, nil)
+	_, err = dest.PutManifestWithOptions(context.Background(), list, "", private.PutManifestOptions{
+		IsInstance: false,
+		Digests:    digests.CanonicalDefault(),
+	})
 	assert.NoError(t, err)
 	err = dest.Commit(context.Background(), nil) // nil unparsedToplevel is invalid, we don’t currently use the value
 	assert.NoError(t, err)
@@ -45,8 +52,6 @@ func TestGetPutSignatures(t *testing.T) {
 
 	man := []byte("test-manifest")
 	list := []byte("test-manifest-list")
-	md, err := manifest.Digest(man)
-	require.NoError(t, err)
 	// These signatures are completely invalid; start with 0xA3 just to be minimally plausible to signature.FromBlob.
 	signatures := [][]byte{
 		[]byte("\xA3sig1"),
@@ -57,15 +62,22 @@ func TestGetPutSignatures(t *testing.T) {
 		[]byte("\xA3sig4"),
 	}
 
-	dest, err := ref.NewImageDestination(context.Background(), nil)
+	dest_, err := ref.NewImageDestination(context.Background(), nil)
 	require.NoError(t, err)
+	dest := imagedestination.FromPublic(dest_)
 	defer dest.Close()
 	err = dest.SupportsSignatures(context.Background())
 	assert.NoError(t, err)
 
-	err = dest.PutManifest(context.Background(), man, &md)
+	md, err := dest.PutManifestWithOptions(context.Background(), man, "", private.PutManifestOptions{
+		IsInstance: true,
+		Digests:    digests.CanonicalDefault(),
+	})
 	require.NoError(t, err)
-	err = dest.PutManifest(context.Background(), list, nil)
+	_, err = dest.PutManifestWithOptions(context.Background(), list, "", private.PutManifestOptions{
+		IsInstance: false,
+		Digests:    digests.CanonicalDefault(),
+	})
 	require.NoError(t, err)
 
 	err = dest.PutSignatures(context.Background(), signatures, &md)

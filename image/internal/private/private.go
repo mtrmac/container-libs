@@ -93,10 +93,19 @@ type ImageDestinationInternalOnly interface {
 	// If the transport can not reuse the requested blob, TryReusingBlob returns (false, {}, nil); it returns a non-nil error only on an unexpected failure.
 	TryReusingBlobWithOptions(ctx context.Context, info types.BlobInfo, options TryReusingBlobOptions) (bool, ReusedBlob, error)
 
+	// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+	// and returns a digest that can be used to refer to the manifest: this must be set
+	// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+	// are meaningless in the transport.
+	//
+	// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+	// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+	PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options PutManifestOptions) (digest.Digest, error)
+
 	// PutSignaturesWithFormat writes a set of signatures to the destination.
 	// If instanceDigest is not nil, it contains a digest of the specific manifest instance to write or overwrite the signatures for
 	// (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-	// MUST be called after PutManifest (signatures may reference manifest contents).
+	// MUST be called after PutManifestWithOptions (signatures may reference manifest contents).
 	PutSignaturesWithFormat(ctx context.Context, signatures []signature.Signature, instanceDigest *digest.Digest) error
 
 	// CommitWithOptions marks the process of storing the image as successful and asks for the image to be persisted.
@@ -185,10 +194,17 @@ type ReusedBlob struct {
 	MatchedByTOCDigest bool // Whether the layer was reused/matched by TOC digest. Used only for UI purposes.
 }
 
+// PutManifestOptions are used in PutManifestWithOptions.
+type PutManifestOptions struct {
+	IsInstance bool // True if the manifest is an instance (within a multi-image).
+	Digests    digests.Options
+	// FIXME: pre-existing digest, cannotChangeDigestReason
+}
+
 // CommitOptions are used in CommitWithOptions
 type CommitOptions struct {
 	// UnparsedToplevel contains data about the top-level manifest of the source (which may be a single-arch image or a manifest list
-	// if PutManifest was only called for the single-arch image with instanceDigest == nil), primarily to allow lookups by the
+	// if PutManifestWithOptions was only called for the single-arch image with !options.IsInstance), primarily to allow lookups by the
 	// original manifest list digest, if desired.
 	UnparsedToplevel types.UnparsedImage
 	// ReportResolvedReference, if set, asks the transport to store a “resolved” (more detailed) reference to the created image

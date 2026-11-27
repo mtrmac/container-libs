@@ -223,41 +223,42 @@ func (d *ociImageDestination) TryReusingBlobWithOptions(ctx context.Context, inf
 	return true, private.ReusedBlob{Digest: info.Digest, Size: finfo.Size()}, nil
 }
 
-// PutManifest writes a manifest to the destination.  Per our list of supported manifest MIME types,
-// this should be either an OCI manifest (possibly converted to this format by the caller) or index,
-// neither of which we'll need to modify further.
-// If instanceDigest is not nil, it contains a digest of the specific manifest instance to overwrite the manifest for (when
-// the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-// It is expected but not enforced that the instanceDigest, when specified, matches the digest of `manifest` as generated
-// by `manifest.Digest()`.
-// FIXME? This should also receive a MIME type if known, to differentiate between schema versions.
-// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize the schema),
-// but may accept a different manifest type, the returned error must be an ManifestTypeRejectedError.
-func (d *ociImageDestination) PutManifest(ctx context.Context, m []byte, instanceDigest *digest.Digest) error {
+// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+// and returns a digest that can be used to refer to the manifest: this must be set
+// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+// are meaningless in the transport.
+//
+// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+func (d *ociImageDestination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
+	returnedDigest, instanceDigest, err := impl.PutManifestCompatPreamble(manifestBytes, options, digest.Canonical)
+	if err != nil {
+		return "", err
+	}
+
 	var digest digest.Digest
-	var err error
 	if instanceDigest != nil {
 		digest = *instanceDigest
 	} else {
-		digest, err = manifest.Digest(m)
+		digest, err = manifest.Digest(manifestBytes)
 		if err != nil {
-			return err
+			return "", err
 		}
 	}
 
 	blobPath, err := destBlobPath(d.ref, digest, d.sharedBlobDir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := ensureParentDirectoryExists(blobPath); err != nil {
-		return err
+		return "", err
 	}
-	if err := os.WriteFile(blobPath, m, 0o644); err != nil {
-		return err
+	if err := os.WriteFile(blobPath, manifestBytes, 0o644); err != nil {
+		return "", err
 	}
 
 	if instanceDigest != nil {
-		return nil
+		return returnedDigest, nil
 	}
 
 	// If we had platform information, we'd build an imgspecv1.Platform structure here.
@@ -265,18 +266,18 @@ func (d *ociImageDestination) PutManifest(ctx context.Context, m []byte, instanc
 	// Start filling out the descriptor for this entry
 	desc := imgspecv1.Descriptor{}
 	desc.Digest = digest
-	desc.Size = int64(len(m))
+	desc.Size = int64(len(manifestBytes))
 	if d.ref.image != "" {
 		desc.Annotations = make(map[string]string)
 		desc.Annotations[imgspecv1.AnnotationRefName] = d.ref.image
 	}
 
 	// If we knew the MIME type, we wouldn't have to guess here.
-	desc.MediaType = manifest.GuessMIMEType(m)
+	desc.MediaType = manifest.GuessMIMEType(manifestBytes)
 
 	d.addManifest(&desc)
 
-	return nil
+	return returnedDigest, nil
 }
 
 func (d *ociImageDestination) addManifest(desc *imgspecv1.Descriptor) {

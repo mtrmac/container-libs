@@ -8,6 +8,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/imagedestination/stubs"
+	"go.podman.io/image/v5/internal/manifest"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/signature"
 	"go.podman.io/image/v5/types"
@@ -103,10 +104,49 @@ func (w *wrapped) TryReusingBlobWithOptions(ctx context.Context, info types.Blob
 	}, nil
 }
 
+// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+// and returns a digest that can be used to refer to the manifest: this must be set
+// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+// are meaningless in the transport.
+//
+// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+func (w *wrapped) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
+	var manifestDigest digest.Digest
+	var instanceDigest *digest.Digest
+	// We can’t pass options.Digests to PutManifest, so choose one algorithm in advance and hope
+	// for the best.
+	if options.IsInstance {
+		digestAlgorithm, err := options.Digests.Choose(digests.Situation{})
+		if err != nil {
+			return "", err
+		}
+		md, err := manifest.DigestWithAlgorithm(manifestBytes, digestAlgorithm)
+		if err != nil {
+			return "", err
+		}
+		manifestDigest = md
+		instanceDigest = &manifestDigest
+	} else {
+		// We don’t _know_ whether “top-level digest references are meaningless in the transport”
+		// and things like (podman push --digestfile) expect a value.
+		md, err := manifest.DigestWithAlgorithm(manifestBytes, digest.Canonical)
+		if err != nil {
+			return "", err
+		}
+		manifestDigest = md
+		instanceDigest = nil
+	}
+	if err := w.PutManifest(ctx, manifestBytes, instanceDigest); err != nil {
+		return "", err
+	}
+	return manifestDigest, nil
+}
+
 // PutSignaturesWithFormat writes a set of signatures to the destination.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to write or overwrite the signatures for
 // (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-// MUST be called after PutManifest (signatures may reference manifest contents).
+// MUST be called after PutManifestWithOptions (signatures may reference manifest contents).
 func (w *wrapped) PutSignaturesWithFormat(ctx context.Context, signatures []signature.Signature, instanceDigest *digest.Digest) error {
 	simpleSigs := [][]byte{}
 	for _, sig := range signatures {

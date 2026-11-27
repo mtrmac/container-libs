@@ -442,7 +442,7 @@ func (d *memoryImageDest) TryReusingBlobWithOptions(context.Context, types.BlobI
 	panic("Unexpected call to a mock function")
 }
 
-func (d *memoryImageDest) PutManifest(context.Context, []byte, *digest.Digest) error {
+func (d *memoryImageDest) PutManifestWithOptions(context.Context, []byte, string, private.PutManifestOptions) (digest.Digest, error) {
 	panic("Unexpected call to a mock function")
 }
 

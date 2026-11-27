@@ -14,6 +14,7 @@ import (
 	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/imagedestination/impl"
 	"go.podman.io/image/v5/internal/imagedestination/stubs"
+	"go.podman.io/image/v5/internal/manifest"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/putblobdigest"
 	"go.podman.io/image/v5/internal/signature"
@@ -224,29 +225,45 @@ func (d *dirImageDestination) TryReusingBlobWithOptions(ctx context.Context, inf
 	return true, private.ReusedBlob{Digest: info.Digest, Size: finfo.Size()}, nil
 }
 
-// PutManifest writes manifest to the destination.
-// If instanceDigest is not nil, it contains a digest of the specific manifest instance to write the manifest for (when
-// the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-// It is expected but not enforced that the instanceDigest, when specified, matches the digest of `manifest` as generated
-// by `manifest.Digest()`.
-// FIXME? This should also receive a MIME type if known, to differentiate between schema versions.
-// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize the schema),
-// but may accept a different manifest type, the returned error must be an ManifestTypeRejectedError.
-func (d *dirImageDestination) PutManifest(ctx context.Context, manifest []byte, instanceDigest *digest.Digest) error {
-	if instanceDigest != nil && instanceDigest.Algorithm() != digest.Canonical { // compare the special case in manifestPath
-		d.usesNonSHA256Digest = true
+// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+// and returns a digest that can be used to refer to the manifest: this must be set
+// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+// are meaningless in the transport.
+//
+// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+func (d *dirImageDestination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
+	digestAlgorithm, err := options.Digests.Choose(digests.Situation{})
+	if err != nil {
+		return "", err
 	}
+	manifestDigest, err := manifest.DigestWithAlgorithm(manifestBytes, digestAlgorithm)
+	if err != nil {
+		return "", err
+	}
+
+	var instanceDigest *digest.Digest
+	if options.IsInstance {
+		instanceDigest = &manifestDigest
+		if manifestDigest.Algorithm() != digest.Canonical { // compare the special case in manifestPath
+			d.usesNonSHA256Digest = true
+		}
+	}
+
 	path, err := d.ref.manifestPath(instanceDigest)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return os.WriteFile(path, manifest, 0o644)
+	if err := os.WriteFile(path, manifestBytes, 0o644); err != nil {
+		return "", err
+	}
+	return manifestDigest, nil
 }
 
 // PutSignaturesWithFormat writes a set of signatures to the destination.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to write or overwrite the signatures for
 // (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-// MUST be called after PutManifest (signatures may reference manifest contents).
+// MUST be called after PutManifestWithOptions (signatures may reference manifest contents).
 func (d *dirImageDestination) PutSignaturesWithFormat(ctx context.Context, signatures []signature.Signature, instanceDigest *digest.Digest) error {
 	if instanceDigest != nil && instanceDigest.Algorithm() != digest.Canonical { // compare the special case in signaturePath
 		d.usesNonSHA256Digest = true

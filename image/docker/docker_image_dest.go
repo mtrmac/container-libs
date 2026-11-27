@@ -468,14 +468,19 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 	return false, private.ReusedBlob{}, nil
 }
 
-// PutManifest writes manifest to the destination.
-// When the primary manifest is a manifest list, if instanceDigest is nil, we're saving the list
-// itself, else instanceDigest contains a digest of the specific manifest instance to overwrite the
-// manifest for; when the primary manifest is not a manifest list, instanceDigest should always be nil.
-// FIXME? This should also receive a MIME type if known, to differentiate between schema versions.
-// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize the schema),
-// but may accept a different manifest type, the returned error must be an ManifestTypeRejectedError.
-func (d *dockerImageDestination) PutManifest(ctx context.Context, m []byte, instanceDigest *digest.Digest) error {
+// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+// and returns a digest that can be used to refer to the manifest: this must be set
+// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+// are meaningless in the transport.
+//
+// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+func (d *dockerImageDestination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
+	returnedDigest, instanceDigest, err := impl.PutManifestCompatPreamble(manifestBytes, options, digest.Canonical)
+	if err != nil {
+		return "", err
+	}
+
 	var refTail string
 	if instanceDigest != nil {
 		// If the instanceDigest is provided, then use it as the refTail, because the reference,
@@ -484,23 +489,23 @@ func (d *dockerImageDestination) PutManifest(ctx context.Context, m []byte, inst
 		refTail = instanceDigest.String()
 		// Double-check that the manifest we've been given matches the digest we've been given.
 		// This also validates the format of instanceDigest.
-		matches, err := manifest.MatchesDigest(m, *instanceDigest)
+		matches, err := manifest.MatchesDigest(manifestBytes, *instanceDigest)
 		if err != nil {
-			return fmt.Errorf("digesting manifest in PutManifest: %w", err)
+			return "", fmt.Errorf("digesting manifest in PutManifestWithOptions: %w", err)
 		}
 		if !matches {
-			manifestDigest, merr := manifest.Digest(m)
+			manifestDigest, merr := manifest.Digest(manifestBytes)
 			if merr != nil {
-				return fmt.Errorf("Attempted to PutManifest using an explicitly specified digest (%q) that didn't match the manifest's digest: %w", instanceDigest.String(), merr)
+				return "", fmt.Errorf("Attempted to PutManifestWithOptions using an explicitly specified digest (%q) that didn't match the manifest's digest: %w", instanceDigest.String(), merr)
 			}
-			return fmt.Errorf("Attempted to PutManifest using an explicitly specified digest (%q) that didn't match the manifest's digest (%q)", instanceDigest.String(), manifestDigest.String())
+			return "", fmt.Errorf("Attempted to PutManifestWithOptions using an explicitly specified digest (%q) that didn't match the manifest's digest (%q)", instanceDigest.String(), manifestDigest.String())
 		}
 	} else {
 		// Compute the digest of the main manifest, or the list if it's a list, so that we
 		// have a digest value to use if we're asked to save a signature for the manifest.
-		digest, err := manifest.Digest(m)
+		digest, err := manifest.Digest(manifestBytes)
 		if err != nil {
-			return err
+			return "", err
 		}
 		d.manifestDigest = digest
 		if d.ref.isUnknownDigest {
@@ -510,12 +515,15 @@ func (d *dockerImageDestination) PutManifest(ctx context.Context, m []byte, inst
 			// computed) or a tag name.
 			refTail, err = d.ref.tagOrDigest()
 			if err != nil {
-				return err
+				return "", err
 			}
 		}
 	}
 
-	return d.uploadManifest(ctx, m, refTail)
+	if err := d.uploadManifest(ctx, manifestBytes, refTail); err != nil {
+		return "", err
+	}
+	return returnedDigest, nil
 }
 
 // uploadManifest writes manifest to tagOrDigest.
@@ -590,11 +598,11 @@ func isManifestInvalidError(err error) bool {
 // PutSignaturesWithFormat writes a set of signatures to the destination.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to write or overwrite the signatures for
 // (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-// MUST be called after PutManifest (signatures may reference manifest contents).
+// MUST be called after PutManifestWithOptions (signatures may reference manifest contents).
 func (d *dockerImageDestination) PutSignaturesWithFormat(ctx context.Context, signatures []signature.Signature, instanceDigest *digest.Digest) error {
 	if instanceDigest == nil {
 		if d.manifestDigest == "" {
-			// This shouldn’t happen, ImageDestination users are required to call PutManifest before PutSignatures
+			// This shouldn’t happen, ImageDestination users are required to call PutManifestWithOptions before PutSignatures
 			return errors.New("Unknown manifest digest, can't add signatures")
 		}
 		instanceDigest = &d.manifestDigest

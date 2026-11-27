@@ -159,36 +159,45 @@ func (d *Destination) TryReusingBlobWithOptions(ctx context.Context, info types.
 	return d.archive.tryReusingBlobLocked(info)
 }
 
-// PutManifest writes manifest to the destination.
-// The instanceDigest value is expected to always be nil, because this transport does not support manifest lists, so
-// there can be no secondary manifests.
-// FIXME? This should also receive a MIME type if known, to differentiate between schema versions.
-// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize the schema),
-// but may accept a different manifest type, the returned error must be an ManifestTypeRejectedError.
-func (d *Destination) PutManifest(ctx context.Context, m []byte, instanceDigest *digest.Digest) error {
+// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+// and returns a digest that can be used to refer to the manifest: this must be set
+// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+// are meaningless in the transport.
+//
+// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+func (d *Destination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
+	returnedDigest, instanceDigest, err := impl.PutManifestCompatPreamble(manifestBytes, options, digest.Canonical)
+	if err != nil {
+		return "", err
+	}
+
 	if instanceDigest != nil {
-		return errors.New(`Manifest lists are not supported for docker tar files`)
+		return "", errors.New(`Manifest lists are not supported for docker tar files`)
 	}
 	// We do not bother with types.ManifestTypeRejectedError; our .SupportedManifestMIMETypes() above is already providing only one alternative,
 	// so the caller trying a different manifest kind would be pointless.
 	var man manifest.Schema2
-	if err := json.Unmarshal(m, &man); err != nil {
-		return fmt.Errorf("parsing manifest: %w", err)
+	if err := json.Unmarshal(manifestBytes, &man); err != nil {
+		return "", fmt.Errorf("parsing manifest: %w", err)
 	}
 	if man.SchemaVersion != 2 || man.MediaType != manifest.DockerV2Schema2MediaType {
-		return errors.New("Unsupported manifest type, need a Docker schema 2 manifest")
+		return "", errors.New("Unsupported manifest type, need a Docker schema 2 manifest")
 	}
 
 	if err := d.archive.lock(); err != nil {
-		return err
+		return "", err
 	}
 	defer d.archive.unlock()
 
 	if err := d.archive.writeLegacyMetadataLocked(man.LayersDescriptors, d.config, d.repoTags); err != nil {
-		return err
+		return "", err
 	}
 
-	return d.archive.ensureManifestItemLocked(man.LayersDescriptors, man.ConfigDescriptor.Digest, d.repoTags)
+	if err := d.archive.ensureManifestItemLocked(man.LayersDescriptors, man.ConfigDescriptor.Digest, d.repoTags); err != nil {
+		return "", err
+	}
+	return returnedDigest, nil
 }
 
 // CommitWithOptions marks the process of storing the image as successful and asks for the image to be persisted.

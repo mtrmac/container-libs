@@ -16,7 +16,6 @@ import (
 	"go.podman.io/image/v5/internal/imagedestination/impl"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/signature"
-	"go.podman.io/image/v5/manifest"
 	"go.podman.io/image/v5/pkg/compression"
 	"go.podman.io/image/v5/transports"
 	"go.podman.io/image/v5/types"
@@ -298,26 +297,35 @@ func (d *blobCacheDestination) TryReusingBlobWithOptions(ctx context.Context, in
 	return false, private.ReusedBlob{}, nil
 }
 
-func (d *blobCacheDestination) PutManifest(ctx context.Context, manifestBytes []byte, instanceDigest *digest.Digest) error {
-	manifestDigest, err := manifest.Digest(manifestBytes)
+// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+// and returns a digest that can be used to refer to the manifest: this must be set
+// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+// are meaningless in the transport.
+//
+// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+func (d *blobCacheDestination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
+	manifestDigest, err := d.destination.PutManifestWithOptions(ctx, manifestBytes, manifestMIMEType, options)
 	if err != nil {
-		logrus.Warnf("error digesting manifest %q: %v", string(manifestBytes), err)
-	} else {
+		return "", err
+	}
+
+	if manifestDigest != "" {
 		filename, err := d.reference.blobPath(manifestDigest, false)
 		if err != nil {
-			return err
+			return "", err
 		}
-		if err = ioutils.AtomicWriteFile(filename, manifestBytes, 0o600); err != nil {
+		if err := ioutils.AtomicWriteFile(filename, manifestBytes, 0o600); err != nil {
 			logrus.Warnf("error saving manifest as %q: %v", filename, err)
 		}
 	}
-	return d.destination.PutManifest(ctx, manifestBytes, instanceDigest)
+	return manifestDigest, nil
 }
 
 // PutSignaturesWithFormat writes a set of signatures to the destination.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to write or overwrite the signatures for
 // (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-// MUST be called after PutManifest (signatures may reference manifest contents).
+// MUST be called after PutManifestWithOptions (signatures may reference manifest contents).
 func (d *blobCacheDestination) PutSignaturesWithFormat(ctx context.Context, signatures []signature.Signature, instanceDigest *digest.Digest) error {
 	return d.destination.PutSignaturesWithFormat(ctx, signatures, instanceDigest)
 }

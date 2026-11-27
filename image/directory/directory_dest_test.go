@@ -26,11 +26,11 @@ var _ private.ImageDestination = (*dirImageDestination)(nil)
 func TestVersionAssignment(t *testing.T) {
 	for _, contentType := range []struct {
 		name string
-		put  func(*testing.T, types.ImageDestination, digest.Algorithm, int, types.BlobInfoCache)
+		put  func(*testing.T, private.ImageDestination, digest.Algorithm, int, types.BlobInfoCache)
 	}{
 		{
 			name: "blob",
-			put: func(t *testing.T, dest types.ImageDestination, algo digest.Algorithm, i int, cache types.BlobInfoCache) {
+			put: func(t *testing.T, dest private.ImageDestination, algo digest.Algorithm, i int, cache types.BlobInfoCache) {
 				blobData := []byte("test-blob-" + algo.String() + "-" + string(rune(i)))
 				var blobDigest digest.Digest
 				if algo == digest.SHA256 {
@@ -44,16 +44,20 @@ func TestVersionAssignment(t *testing.T) {
 		},
 		{
 			name: "manifest",
-			put: func(t *testing.T, dest types.ImageDestination, algo digest.Algorithm, i int, cache types.BlobInfoCache) {
+			put: func(t *testing.T, dest private.ImageDestination, algo digest.Algorithm, i int, cache types.BlobInfoCache) {
 				manifestData := []byte("test-manifest-" + algo.String() + "-" + string(rune(i)))
-				instanceDigest := algo.FromBytes(manifestData)
-				err := dest.PutManifest(context.Background(), manifestData, &instanceDigest)
+				digestOptions, err := digests.MustUse(algo)
+				require.NoError(t, err)
+				_, err = dest.PutManifestWithOptions(context.Background(), manifestData, "", private.PutManifestOptions{
+					IsInstance: true,
+					Digests:    digestOptions,
+				})
 				require.NoError(t, err)
 			},
 		},
 		{
 			name: "signature",
-			put: func(t *testing.T, dest types.ImageDestination, algo digest.Algorithm, i int, cache types.BlobInfoCache) {
+			put: func(t *testing.T, dest private.ImageDestination, algo digest.Algorithm, i int, cache types.BlobInfoCache) {
 				manifestData := []byte("test-manifest-" + algo.String() + "-" + string(rune(i)))
 				instanceDigest := algo.FromBytes(manifestData)
 				// These signatures are completely invalid; start with 0xA3 just to be minimally plausible to signature.FromBlob.
@@ -88,8 +92,9 @@ func TestVersionAssignment(t *testing.T) {
 				ref, tmpDir := refToTempDir(t)
 				cache := memory.New()
 
-				dest, err := ref.NewImageDestination(context.Background(), nil)
+				dest_, err := ref.NewImageDestination(context.Background(), nil)
 				require.NoError(t, err)
+				dest := imagedestination.FromPublic(dest_)
 				defer dest.Close()
 
 				for i, algo := range c.algorithms {

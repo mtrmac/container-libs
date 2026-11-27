@@ -2,11 +2,13 @@ package impl
 
 import (
 	"context"
+	"fmt"
 	"io"
 
 	"github.com/opencontainers/go-digest"
 	"go.podman.io/image/v5/internal/blobinfocache"
 	"go.podman.io/image/v5/internal/digests"
+	"go.podman.io/image/v5/internal/manifest"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/signature"
 	"go.podman.io/image/v5/types"
@@ -88,6 +90,49 @@ func (c *Compat) TryReusingBlob(ctx context.Context, info types.BlobInfo, cache 
 		res.MediaType = info.MediaType
 	}
 	return true, res, nil
+}
+
+// PutManifest writes manifest to the destination.
+// If instanceDigest is not nil, it contains a digest of the specific manifest instance to write the manifest for
+// (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
+// It is expected but not enforced that the instanceDigest, when specified, matches the digest of `manifest` as generated
+// by `manifest.Digest()`.
+// FIXME? This should also receive a MIME type if known, to differentiate between schema versions.
+// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize the schema),
+// but may accept a different manifest type, the returned error must be an ManifestTypeRejectedError.
+func (c *Compat) PutManifest(ctx context.Context, manifestBytes []byte, instanceDigest *digest.Digest) error {
+	manifestMIMEType := manifest.GuessMIMEType(manifestBytes)
+	if manifestMIMEType == "" {
+		return fmt.Errorf("cannot determine MIME type of the manifest")
+	}
+
+	var digestAlgorithm digest.Algorithm
+	var digestOpts digests.Options
+	if instanceDigest != nil {
+		// FIXME: this should really be a CannotModify…Reason instead.
+		digestAlgorithm = instanceDigest.Algorithm()
+	} else {
+		// copy.Image returns the whole manifest contents basically so that a caller can compute
+		// a digest, and that can only reasonably be a digest.Canonical digest; so, if the transport
+		// cares about digests of !IsInstance manifests, it must support a digest.Canonical reference.
+		digestAlgorithm = digest.Canonical
+	}
+	digestOpts, err := digests.MustUse(digestAlgorithm)
+	if err != nil {
+		return err
+	}
+
+	manifestDigest, err := c.dest.PutManifestWithOptions(ctx, manifestBytes, manifestMIMEType, private.PutManifestOptions{
+		IsInstance: instanceDigest != nil,
+		Digests:    digestOpts,
+	})
+	if err != nil {
+		return err
+	}
+	if instanceDigest != nil && manifestDigest != *instanceDigest {
+		return fmt.Errorf("PutManifest called with instance digest %q but upload returned %q", instanceDigest.String(), manifestDigest.String())
+	}
+	return nil
 }
 
 // PutSignatures writes a set of signatures to the destination.

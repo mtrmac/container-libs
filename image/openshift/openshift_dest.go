@@ -21,7 +21,6 @@ import (
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/set"
 	"go.podman.io/image/v5/internal/signature"
-	"go.podman.io/image/v5/manifest"
 	"go.podman.io/image/v5/types"
 )
 
@@ -150,25 +149,31 @@ func (d *openshiftImageDestination) TryReusingBlobWithOptions(ctx context.Contex
 	return d.docker.TryReusingBlobWithOptions(ctx, info, options)
 }
 
-// PutManifest writes manifest to the destination.
-// FIXME? This should also receive a MIME type if known, to differentiate between schema versions.
-// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize the schema),
-// but may accept a different manifest type, the returned error must be an ManifestTypeRejectedError.
-func (d *openshiftImageDestination) PutManifest(ctx context.Context, m []byte, instanceDigest *digest.Digest) error {
-	if instanceDigest == nil {
-		manifestDigest, err := manifest.Digest(m)
-		if err != nil {
-			return err
+// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+// and returns a digest that can be used to refer to the manifest: this must be set
+// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+// are meaningless in the transport.
+//
+// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+func (d *openshiftImageDestination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
+	manifestDigest, err := d.docker.PutManifestWithOptions(ctx, manifestBytes, manifestMIMEType, options)
+	if err != nil {
+		return "", err
+	}
+	if !options.IsInstance {
+		if manifestDigest == "" {
+			return "", errors.New("internal error: registry PutManifestWithOptions did not return a digest")
 		}
 		d.imageStreamImageName = manifestDigest.String()
 	}
-	return d.docker.PutManifest(ctx, m, instanceDigest)
+	return manifestDigest, nil
 }
 
 // PutSignaturesWithFormat writes a set of signatures to the destination.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to write or overwrite the signatures for
 // (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-// MUST be called after PutManifest (signatures may reference manifest contents).
+// MUST be called after PutManifestWithOptions (signatures may reference manifest contents).
 func (d *openshiftImageDestination) PutSignaturesWithFormat(ctx context.Context, signatures []signature.Signature, instanceDigest *digest.Digest) error {
 	var imageStreamImageName string
 	if instanceDigest == nil {
