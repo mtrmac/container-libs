@@ -308,21 +308,24 @@ func (s *storageImageSource) GetManifestWithDetails(ctx context.Context, instanc
 // LayerInfosForCopy() returns the list of layer blobs that make up the root filesystem of
 // the image, after they've been decompressed.
 func (s *storageImageSource) LayerInfosForCopy(ctx context.Context, instanceDigest *digest.Digest) ([]types.BlobInfo, error) {
-	manifestBlob, manifestType, err := s.GetManifest(ctx, instanceDigest)
+	md, err := s.GetManifestWithDetails(ctx, instanceDigest)
 	if err != nil {
 		return nil, fmt.Errorf("reading image manifest for %q: %w", s.image.ID, err)
 	}
-	if manifest.MIMETypeIsMultiImage(manifestType) {
+	if md.MIMEType == "" {
+		md.MIMEType = manifest.GuessMIMEType(md.Bytes) // May still be "", e.g. if the data is not valid JSON.
+	}
+	if manifest.MIMETypeIsMultiImage(md.MIMEType) {
 		return nil, errors.New("can't copy layers for a manifest list (shouldn't be attempted)")
 	}
-	man, err := manifest.FromBlob(manifestBlob, manifestType)
+	man, err := manifest.FromBlob(md.Bytes, md.MIMEType)
 	if err != nil {
 		return nil, fmt.Errorf("parsing image manifest for %q: %w", s.image.ID, err)
 	}
 
 	uncompressedLayerType := ""
 	gzipCompressedLayerType := ""
-	switch manifestType {
+	switch md.MIMEType {
 	case imgspecv1.MediaTypeImageManifest:
 		uncompressedLayerType = imgspecv1.MediaTypeImageLayer
 		gzipCompressedLayerType = imgspecv1.MediaTypeImageLayerGzip
