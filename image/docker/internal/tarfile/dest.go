@@ -167,12 +167,13 @@ func (d *Destination) TryReusingBlobWithOptions(ctx context.Context, info types.
 // If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
 // but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
 func (d *Destination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
-	returnedDigest, instanceDigest, err := impl.PutManifestCompatPreamble(manifestBytes, options, digest.Canonical)
-	if err != nil {
-		return "", err
-	}
+	// We ignore options.Digests because the non-legacy metadata is path-based and manifest
+	// digests are not involved, in particular no digest collisions are possible.
+	// OTOH the legacy metadata uses layer IDs which are currently generated using digest.Canonical;
+	// that needs to be fixed to use random values, but it should not be dependent
+	// on options.Digests either.
 
-	if instanceDigest != nil {
+	if options.IsInstance {
 		return "", errors.New(`Manifest lists are not supported for docker tar files`)
 	}
 	// We do not bother with types.ManifestTypeRejectedError; our .SupportedManifestMIMETypes() above is already providing only one alternative,
@@ -200,7 +201,7 @@ func (d *Destination) PutManifestWithOptions(ctx context.Context, manifestBytes 
 	if err := d.archive.ensureManifestItemLocked(man.LayersDescriptors, man.ConfigDescriptor.Digest, d.repoTags); err != nil {
 		return "", err
 	}
-	return returnedDigest, nil
+	return "", nil
 }
 
 // CommitWithOptions marks the process of storing the image as successful and asks for the image to be persisted.
