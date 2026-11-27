@@ -326,16 +326,20 @@ func (s *dockerImageSource) ensureManifestIsLoaded(ctx context.Context) error {
 		return nil
 	}
 
-	reference, err := s.physicalRef.tagOrDigest()
+	tagOrDigest, err := s.physicalRef.tagOrDigest()
+	if err != nil {
+		return err
+	}
+	md, err := s.fetchManifest(ctx, tagOrDigest)
 	if err != nil {
 		return err
 	}
 
-	md, err := s.fetchManifest(ctx, reference)
-	if err != nil {
-		return err
-	}
-	if md.SourceDigest != "" {
+	if ref, ok := s.physicalRef.ref.(reference.Canonical); ok {
+		// We know what digest we want, so we don’t need to worry about Docker-Content-Digest
+		// availability/validity, nor do any digest computation.
+		md.SourceDigest = ref.Digest()
+	} else if md.SourceDigest != "" {
 		// https://github.com/opencontainers/distribution-spec/blob/97274622c11112caa21efb8c52acca3c6b8fa7f1/spec.md?plain=1#L176:
 		// > Most clients MAY ignore the value, but if it is used,
 		// > the client MUST verify the value matches the returned manifest.
