@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"net/http"
 	"net/url"
@@ -476,73 +477,95 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 // If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
 // but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
 func (d *dockerImageDestination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
-	returnedDigest, instanceDigest, err := impl.PutManifestCompatPreamble(manifestBytes, options, digest.Canonical)
+	var tag string
+	if options.IsInstance {
+		// If options.IsInstance, upload to a digest, because d.ref,
+		// whether it includes a tag or a digest, refers to the list as a whole, and not this
+		// particular instance.
+	} else if ref, ok := d.ref.ref.(reference.NamedTagged); ok { // ok == false if d.ref.isUnknownDigest
+		tag = ref.Tag()
+	}
+
+	digestAlgorithm, err := options.Digests.Choose(digests.Situation{})
 	if err != nil {
 		return "", err
 	}
+	manifestDigest, err := manifest.DigestWithAlgorithm(manifestBytes, digestAlgorithm)
+	if err != nil {
+		return "", err
+	}
+	err = d.uploadManifest(ctx, manifestBytes, manifestMIMEType, manifestDigest, tag)
+	if err != nil {
+		if _, ok := errors.AsType[digestTagUnsupportedError](err); !ok {
+			return "", err
+		}
 
-	var refTail string
-	if instanceDigest != nil {
-		// If the instanceDigest is provided, then use it as the refTail, because the reference,
-		// whether it includes a tag or a digest, refers to the list as a whole, and not this
-		// particular instance.
-		refTail = instanceDigest.String()
-		// Double-check that the manifest we've been given matches the digest we've been given.
-		// This also validates the format of instanceDigest.
-		matches, err := manifest.MatchesDigest(manifestBytes, *instanceDigest)
-		if err != nil {
-			return "", fmt.Errorf("digesting manifest in PutManifestWithOptions: %w", err)
-		}
-		if !matches {
-			manifestDigest, merr := manifest.Digest(manifestBytes)
-			if merr != nil {
-				return "", fmt.Errorf("Attempted to PutManifestWithOptions using an explicitly specified digest (%q) that didn't match the manifest's digest: %w", instanceDigest.String(), merr)
-			}
-			return "", fmt.Errorf("Attempted to PutManifestWithOptions using an explicitly specified digest (%q) that didn't match the manifest's digest (%q)", instanceDigest.String(), manifestDigest.String())
-		}
-	} else {
-		// Compute the digest of the main manifest, or the list if it's a list, so that we
-		// have a digest value to use if we're asked to save a signature for the manifest.
-		digest, err := manifest.Digest(manifestBytes)
+		// Fall back to digest.Canonical if we can.
+		md, err := manifest.DigestWithAlgorithm(manifestBytes, digest.Canonical)
 		if err != nil {
 			return "", err
 		}
-		d.manifestDigest = digest
-		if d.ref.isUnknownDigest {
-			refTail = digest.String()
-		} else {
-			// The refTail should be either a digest (which we expect to match the value we just
-			// computed) or a tag name.
-			refTail, err = d.ref.tagOrDigest()
-			if err != nil {
-				return "", err
-			}
+		manifestDigest = md
+		if _, err := options.Digests.Choose(digests.Situation{
+			Preexisting:                 manifestDigest,
+			CannotChangeAlgorithmReason: fmt.Sprintf("registry does not support tagging manifests with non-%s digests", digest.Canonical.String()),
+		}); err != nil {
+			return "", err
+		}
+		if err := d.uploadManifest(ctx, manifestBytes, manifestMIMEType, manifestDigest, tag); err != nil {
+			return "", err
 		}
 	}
-
-	if err := d.uploadManifest(ctx, manifestBytes, manifestMIMEType, refTail); err != nil {
-		return "", err
+	if !options.IsInstance {
+		// Record the digest of the main manifest, or the list if it's a list, so that we
+		// have a digest value to use if we're asked to save a signature for the manifest.
+		d.manifestDigest = manifestDigest
 	}
-	return returnedDigest, nil
+	return manifestDigest, nil
 }
 
-// uploadManifest writes (manifestBytes, manifestMIMEType) to tagOrDigest.
+// uploadManifest writes (manifestBlob, manifestMIMEType) to be referenceable using
+// - manifestDigest
+// - if tag != "", tag
+// It may return a digestTagUnsupportedError; in that case the caller might want to retry using
+// a digest.Canonical digest.
 func (d *dockerImageDestination) uploadManifest(ctx context.Context, manifestBytes []byte, manifestMIMEType string,
-	tagOrDigest string,
+	manifestDigest digest.Digest, tag string,
 ) error {
-	path := fmt.Sprintf(manifestPath, reference.Path(d.ref.ref), tagOrDigest)
-
+	var tagOrDigest, expectedOCITag string
+	query := url.Values{}
+	switch {
+	case tag == "":
+		tagOrDigest = manifestDigest.String()
+	case manifestDigest.Algorithm() == digest.Canonical:
+		// Use the traditional API which does not require the "tag" parameter support
+		tagOrDigest = tag
+	default:
+		tagOrDigest = manifestDigest.String()
+		query.Set("tag", tag)
+		// This API was added to distribution-spec after version 1.1.1, so it’s possible the registry will ignore
+		// the "tag" query value; we must check for it in the response.
+		expectedOCITag = tag
+	}
+	u := url.URL{
+		Path:     fmt.Sprintf(manifestPath, reference.Path(d.ref.ref), tagOrDigest),
+		RawQuery: query.Encode(),
+	}
 	headers := map[string][]string{
 		"Content-Type": {manifestMIMEType},
 	}
-	res, err := d.c.makeRequest(ctx, http.MethodPut, path, headers, bytes.NewReader(manifestBytes), v2Auth, nil)
+	res, err := d.c.makeRequest(ctx, http.MethodPut, u.String(), headers, bytes.NewReader(manifestBytes), v2Auth, nil)
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
 	if !successStatus(res.StatusCode) {
 		rawErr := registryHTTPResponseToError(res)
-		err := fmt.Errorf("uploading manifest %s to %s: %w", tagOrDigest, d.ref.ref.Name(), rawErr)
+		queryPart := ""
+		if u.RawQuery != "" {
+			queryPart = "?" + u.RawQuery
+		}
+		err := fmt.Errorf("uploading manifest %s%s to %s: %w", tagOrDigest, queryPart, d.ref.ref.Name(), rawErr)
 		if isManifestInvalidError(rawErr) {
 			err = types.ManifestTypeRejectedError{Err: err}
 		}
@@ -560,7 +583,45 @@ func (d *dockerImageDestination) uploadManifest(ctx context.Context, manifestByt
 	if v := res.Header.Values("Docker-Content-Digest"); len(v) == 0 {
 		logrus.Debugf("Manifest upload response didn’t contain a Docker-Content-Digest header, it might not be a container registry")
 	}
+	if expectedOCITag != "" {
+		found := false
+		for elem := range iterateOCITag(res.Header) {
+			if elem == expectedOCITag {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return digestTagUnsupportedError{
+				digest: manifestDigest,
+				tag:    expectedOCITag,
+			}
+		}
+	}
 	return nil
+}
+
+type digestTagUnsupportedError struct {
+	digest digest.Digest
+	tag    string
+}
+
+func (e digestTagUnsupportedError) Error() string {
+	return fmt.Sprintf("manifest upload using both a digest %q and tag %q is not supported by the registry", e.digest.String(), e.tag)
+}
+
+// FIXME: unit test
+func iterateOCITag(header http.Header) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, h := range header.Values("OCI-Tag") {
+			for elem := range strings.SplitSeq(h, ",") {
+				elem = strings.Trim(elem, " \t")
+				if elem != "" && !yield(elem) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // successStatus returns true if the argument is a successful HTTP response
@@ -817,12 +878,19 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 	if err != nil {
 		return err
 	}
+	attachmentManifestDigest, err := manifest.DigestWithAlgorithm(manifestBlob, manifestDigest.Algorithm())
+	if err != nil {
+		return err
+	}
 	attachmentTag, err := sigstoreAttachmentTag(manifestDigest)
 	if err != nil {
 		return err
 	}
 	logrus.Debugf("Uploading sigstore attachment manifest")
-	return d.uploadManifest(ctx, manifestBlob, imgspecv1.MediaTypeImageManifest, attachmentTag)
+	// We don’t check for digestTagUnsupportedError: manifestDigest came from a successful upload,
+	// so attachmentManifestDigest should be equally supported.
+	return d.uploadManifest(ctx, manifestBlob, imgspecv1.MediaTypeImageManifest,
+		attachmentManifestDigest, attachmentTag)
 }
 
 func layerMatchesSigstoreSignature(layer imgspecv1.Descriptor, mimeType string,
