@@ -97,7 +97,6 @@ func (c *Compat) TryReusingBlob(ctx context.Context, info types.BlobInfo, cache 
 // (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
 // It is expected but not enforced that the instanceDigest, when specified, matches the digest of `manifest` as generated
 // by `manifest.Digest()`.
-// FIXME? This should also receive a MIME type if known, to differentiate between schema versions.
 // If the destination is in principle available, refuses this manifest type (e.g. it does not recognize the schema),
 // but may accept a different manifest type, the returned error must be an ManifestTypeRejectedError.
 func (c *Compat) PutManifest(ctx context.Context, manifestBytes []byte, instanceDigest *digest.Digest) error {
