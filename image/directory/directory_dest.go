@@ -233,7 +233,10 @@ func (d *dirImageDestination) TryReusingBlobWithOptions(ctx context.Context, inf
 // If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
 // but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
 func (d *dirImageDestination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
-	digestAlgorithm, err := options.Digests.Choose(digests.Situation{})
+	digestAlgorithm, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 options.OriginalDigest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+	})
 	if err != nil {
 		return "", err
 	}

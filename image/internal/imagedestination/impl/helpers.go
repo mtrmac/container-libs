@@ -1,6 +1,8 @@
 package impl
 
 import (
+	"fmt"
+
 	"github.com/opencontainers/go-digest"
 	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/manifest"
@@ -22,11 +24,16 @@ func OriginalCandidateMatchesTryReusingBlobOptions(opts private.TryReusingBlobOp
 // The caller should use instanceDigest, and return returnedDigest.
 // After all PutManifestWithOptions transports are updated, this should be removed.
 func PutManifestCompatPreamble(manifestBytes []byte, options private.PutManifestOptions, digestCanonical digest.Algorithm) (digest.Digest, *digest.Digest, error) {
-	if _, err := options.Digests.Choose(digests.Situation{Preexisting: digest.Canonical.FromBytes(nil), CannotChangeAlgorithmReason: "transport does not implement PutManifestWithOptions.Digests yet"}); err != nil {
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 digest.Canonical.FromBytes(nil),
+		CannotChangeAlgorithmReason: "transport does not implement PutManifestWithOptions.Digests yet",
+	}); err != nil {
 		return "", nil, err
 	}
+	if options.CannotChangeDigestReason != "" && options.OriginalDigest.Algorithm() != digest.Canonical {
+		return "", nil, fmt.Errorf("transport does not implement PutManifestWithOptions.Digests yet")
+	}
 
-	// Explicitly DigestWithAlgorithm(digest.Canonical) to show up in audits
 	returnedDigest, err := manifest.DigestWithAlgorithm(manifestBytes, digest.Canonical)
 	if err != nil {
 		return "", nil, err

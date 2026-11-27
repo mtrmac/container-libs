@@ -246,7 +246,7 @@ func (c *copier) copySingleImage(ctx context.Context, unparsedImage *image.Unpar
 	// without actually trying to upload something and getting a types.ManifestTypeRejectedError.
 	// So, try the preferred manifest MIME type with possibly-updated blob digests, media types, and sizes if
 	// we're altering how they're compressed.  If the process succeeds, fine…
-	manifestBytes, manifestDigest, err := ic.copyUpdatedConfigAndManifest(ctx, targetInstance != nil)
+	manifestBytes, manifestDigest, err := ic.copyUpdatedConfigAndManifest(ctx, targetInstance)
 	wipResult := copySingleImageResult{
 		manifest:         manifestBytes,
 		manifestMIMEType: ic.manifestConversionPlan.preferredMIMEType,
@@ -279,7 +279,7 @@ func (c *copier) copySingleImage(ctx context.Context, unparsedImage *image.Unpar
 		for _, manifestMIMEType := range ic.manifestConversionPlan.otherMIMETypeCandidates {
 			logrus.Debugf("Trying to use manifest type %s…", manifestMIMEType)
 			ic.manifestEdits.ManifestMIMEType = manifestMIMEType
-			attemptedManifest, attemptedManifestDigest, err := ic.copyUpdatedConfigAndManifest(ctx, targetInstance != nil)
+			attemptedManifest, attemptedManifestDigest, err := ic.copyUpdatedConfigAndManifest(ctx, targetInstance)
 			if err != nil {
 				logrus.Debugf("Upload of manifest type %s failed: %v", manifestMIMEType, err)
 				errs = append(errs, fmt.Sprintf("%s(%v)", manifestMIMEType, err))
@@ -608,7 +608,7 @@ func layerDigestsDiffer(a, b []types.BlobInfo) bool {
 // copyUpdatedConfigAndManifest updates the image per ic.manifestEdits, if necessary,
 // stores the resulting config and manifest to the destination, and returns the stored manifest
 // and its digest.
-func (ic *imageCopier) copyUpdatedConfigAndManifest(ctx context.Context, isInstance bool) ([]byte, digest.Digest, error) {
+func (ic *imageCopier) copyUpdatedConfigAndManifest(ctx context.Context, instanceDigest *digest.Digest) ([]byte, digest.Digest, error) {
 	var pendingImage image.EditableImage = ic.src
 	if !ic.noPendingManifestEdits() {
 		if ic.cannotModifyManifestReason != "" {
@@ -652,9 +652,16 @@ func (ic *imageCopier) copyUpdatedConfigAndManifest(ctx context.Context, isInsta
 	}
 
 	ic.c.Printf("Writing manifest to image destination\n")
+	var originalDigest digest.Digest
+	if instanceDigest != nil {
+		originalDigest = *instanceDigest
+	}
 	manifestDigest, err := ic.c.dest.PutManifestWithOptions(ctx, manifestBytes, manifestMIMEType, private.PutManifestOptions{
-		IsInstance: isInstance,
-		Digests:    ic.c.options.digestOptions,
+		Digests: ic.c.options.digestOptions,
+
+		IsInstance:               instanceDigest != nil,
+		OriginalDigest:           originalDigest,
+		CannotChangeDigestReason: ic.cannotModifyManifestReason,
 	})
 	if err != nil {
 		logrus.Debugf("Error %v while writing manifest %q", err, string(manifestBytes))

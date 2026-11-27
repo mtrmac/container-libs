@@ -196,9 +196,13 @@ type ReusedBlob struct {
 
 // PutManifestOptions are used in PutManifestWithOptions.
 type PutManifestOptions struct {
-	IsInstance bool // True if the manifest is an instance (within a multi-image).
-	Digests    digests.Options
-	// FIXME: pre-existing digest, cannotChangeDigestReason
+	Digests digests.Options
+
+	IsInstance     bool          // True if the manifest is an instance (within a multi-image).
+	OriginalDigest digest.Digest // "" if not known / relevant
+	// If not "", OriginalDigest must be set, and this is the reason why PutManifestOptions is provided with a digest
+	// and the destination must use precisely that one (in particular, use that algorithm).
+	CannotChangeDigestReason string
 }
 
 // CommitOptions are used in CommitWithOptions

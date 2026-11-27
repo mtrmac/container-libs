@@ -243,6 +243,12 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 	if err != nil {
 		return nil, fmt.Errorf("reading manifest list: %w", err)
 	}
+	// FIXME: originalDigest needs to come from the ImageSource
+	originalDigest, err := manifest.Digest(manifestList)
+	if err != nil {
+		return nil, fmt.Errorf("computing digest of original manifest list: %w", err)
+	}
+
 	originalList, err := internalManifest.ListFromBlob(manifestList, manifestType)
 	if err != nil {
 		return nil, fmt.Errorf("parsing manifest list %q: %w", string(manifestList), err)
@@ -415,8 +421,11 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 
 		// Save the manifest list.
 		_, err = c.dest.PutManifestWithOptions(ctx, attemptedManifestList, attemptedList.MIMEType(), private.PutManifestOptions{
-			IsInstance: false,
-			Digests:    c.options.digestOptions,
+			Digests: c.options.digestOptions,
+
+			IsInstance:               false,
+			OriginalDigest:           originalDigest,
+			CannotChangeDigestReason: cannotModifyManifestListReason,
 		})
 		if err != nil {
 			logrus.Debugf("Upload of manifest list type %s failed: %v", thisListType, err)

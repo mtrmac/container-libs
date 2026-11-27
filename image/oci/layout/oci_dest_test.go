@@ -164,8 +164,9 @@ func putTestManifest(t *testing.T, ociRef ociReference, tmpDir string) {
 	assert.NoError(t, err)
 
 	_, err = imageDest.PutManifestWithOptions(context.Background(), data, imgspecv1.MediaTypeImageManifest, private.PutManifestOptions{
+		Digests: digests.CanonicalDefault(),
+
 		IsInstance: false,
-		Digests:    digests.CanonicalDefault(),
 	})
 	assert.NoError(t, err)
 

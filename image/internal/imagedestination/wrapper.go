@@ -2,6 +2,7 @@ package imagedestination
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -117,7 +118,10 @@ func (w *wrapped) PutManifestWithOptions(ctx context.Context, manifestBytes []by
 	// We can’t pass options.Digests to PutManifest, so choose one algorithm in advance and hope
 	// for the best.
 	if options.IsInstance {
-		digestAlgorithm, err := options.Digests.Choose(digests.Situation{})
+		digestAlgorithm, err := options.Digests.Choose(digests.Situation{
+			Preexisting:                 options.OriginalDigest,
+			CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		})
 		if err != nil {
 			return "", err
 		}
@@ -129,13 +133,25 @@ func (w *wrapped) PutManifestWithOptions(ctx context.Context, manifestBytes []by
 		instanceDigest = &manifestDigest
 	} else {
 		// We don’t _know_ whether “top-level digest references are meaningless in the transport”
-		// and things like (podman push --digestfile) expect a value.
+		// and things like (podman push --digestfile) expect a value, so we can't safely pass "" and
+		// ignore digests.Options.
 		md, err := manifest.DigestWithAlgorithm(manifestBytes, digest.Canonical)
 		if err != nil {
 			return "", err
 		}
 		manifestDigest = md
 		instanceDigest = nil
+
+		if _, err := options.Digests.Choose(digests.Situation{
+			Preexisting:                 manifestDigest,
+			CannotChangeAlgorithmReason: "external transport API does not allow choosing a digest algorithm",
+		}); err != nil {
+			return "", err
+		}
+		if options.CannotChangeDigestReason != "" && options.OriginalDigest.Algorithm() != digest.Canonical {
+			return "", errors.New("external transport API does not allow choosing a digest algorithm")
+		}
+
 	}
 	if err := w.PutManifest(ctx, manifestBytes, instanceDigest); err != nil {
 		return "", err

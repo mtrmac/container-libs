@@ -105,26 +105,27 @@ func (c *Compat) PutManifest(ctx context.Context, manifestBytes []byte, instance
 		return fmt.Errorf("cannot determine MIME type of the manifest")
 	}
 
-	var digestAlgorithm digest.Algorithm
-	var digestOpts digests.Options
+	opts := private.PutManifestOptions{
+		Digests: digests.CanonicalDefault(),
+
+		IsInstance:               instanceDigest != nil,
+		CannotChangeDigestReason: "the PutManifest API does not support changing the digest algorithm",
+	}
 	if instanceDigest != nil {
-		// FIXME: this should really be a CannotModify…Reason instead.
-		digestAlgorithm = instanceDigest.Algorithm()
+		opts.IsInstance = true
+		opts.OriginalDigest = *instanceDigest
 	} else {
 		// copy.Image returns the whole manifest contents basically so that a caller can compute
 		// a digest, and that can only reasonably be a digest.Canonical digest; so, if the transport
 		// cares about digests of !IsInstance manifests, it must support a digest.Canonical reference.
-		digestAlgorithm = digest.Canonical
-	}
-	digestOpts, err := digests.MustUse(digestAlgorithm)
-	if err != nil {
-		return err
+		d, err := manifest.DigestWithAlgorithm(manifestBytes, digest.Canonical)
+		if err != nil {
+			return err
+		}
+		opts.OriginalDigest = d
 	}
 
-	manifestDigest, err := c.dest.PutManifestWithOptions(ctx, manifestBytes, manifestMIMEType, private.PutManifestOptions{
-		IsInstance: instanceDigest != nil,
-		Digests:    digestOpts,
-	})
+	manifestDigest, err := c.dest.PutManifestWithOptions(ctx, manifestBytes, manifestMIMEType, opts)
 	if err != nil {
 		return err
 	}

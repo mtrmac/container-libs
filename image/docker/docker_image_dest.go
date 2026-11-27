@@ -486,7 +486,10 @@ func (d *dockerImageDestination) PutManifestWithOptions(ctx context.Context, man
 		tag = ref.Tag()
 	}
 
-	digestAlgorithm, err := options.Digests.Choose(digests.Situation{})
+	digestAlgorithm, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 options.OriginalDigest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+	})
 	if err != nil {
 		return "", err
 	}
@@ -501,6 +504,9 @@ func (d *dockerImageDestination) PutManifestWithOptions(ctx context.Context, man
 		}
 
 		// Fall back to digest.Canonical if we can.
+		if options.CannotChangeDigestReason != "" {
+			return "", fmt.Errorf("requested to use digest %q but the registry does not support uploads to tags using that algorithm", options.OriginalDigest)
+		}
 		md, err := manifest.DigestWithAlgorithm(manifestBytes, digest.Canonical)
 		if err != nil {
 			return "", err
