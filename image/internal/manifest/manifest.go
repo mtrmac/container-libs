@@ -184,8 +184,15 @@ func ensureSchema1BlobMatchesPayload(manifestBlob, payload []byte) error {
 // or we are not using a cryptographic channel and the attacker can modify the digest along with the manifest blob.
 // This is publicly visible as c/image/manifest.MatchesDigest.
 func MatchesDigest(manifest []byte, expectedDigest digest.Digest) (bool, error) {
-	// This should eventually support various digest types.
-	actualDigest, err := Digest(manifest)
+	err := expectedDigest.Validate()
+	if err != nil {
+		return false, fmt.Errorf("invalid digest format %q: %w", expectedDigest, err)
+	}
+	digestAlgorithm := expectedDigest.Algorithm()
+	if !digestAlgorithm.Available() {
+		return false, fmt.Errorf("unsupported digest algorithm: %s", digestAlgorithm)
+	}
+	actualDigest, err := DigestWithAlgorithm(manifest, digestAlgorithm)
 	if err != nil {
 		return false, err
 	}
