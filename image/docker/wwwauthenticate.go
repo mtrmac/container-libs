@@ -63,7 +63,7 @@ func init() {
 
 func iterateAuthHeader(header http.Header) iter.Seq[challenge] {
 	return func(yield func(challenge) bool) {
-		for _, h := range header[http.CanonicalHeaderKey("WWW-Authenticate")] {
+		for _, h := range header.Values("WWW-Authenticate") {
 			v, p := parseValueAndParams(h)
 			if v != "" {
 				if !yield(challenge{Scheme: v, Parameters: p}) {
