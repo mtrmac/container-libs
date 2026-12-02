@@ -176,7 +176,8 @@ type PutBlobPartialOptions struct {
 
 // TryReusingBlobOptions are used in TryReusingBlobWithOptions.
 type TryReusingBlobOptions struct {
-	Cache blobinfocache.BlobInfoCache2 // Cache to use and/or update.
+	Cache   blobinfocache.BlobInfoCache2 // Cache to use and/or update.
+	Digests digests.Options
 	// If true, it is allowed to use an equivalent of the desired blob;
 	// in that case the returned info may not match the input.
 	CanSubstitute bool

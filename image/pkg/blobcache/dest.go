@@ -260,7 +260,7 @@ func (d *blobCacheDestination) PutBlobPartial(ctx context.Context, chunkAccessor
 // If the blob has been successfully reused, returns (true, info, nil).
 // If the transport can not reuse the requested blob, TryReusingBlob returns (false, {}, nil); it returns a non-nil error only on an unexpected failure.
 func (d *blobCacheDestination) TryReusingBlobWithOptions(ctx context.Context, info types.BlobInfo, options private.TryReusingBlobOptions) (bool, private.ReusedBlob, error) {
-	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(options) == "" {
+	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(info, options) == "" {
 		return false, private.ReusedBlob{}, nil
 	}
 	present, reusedInfo, err := d.destination.TryReusingBlobWithOptions(ctx, info, options)
@@ -268,10 +268,6 @@ func (d *blobCacheDestination) TryReusingBlobWithOptions(ctx context.Context, in
 		return present, reusedInfo, err
 	}
 
-	digestOptions, err := digests.CanonicalDefault().WithDefault(digest.Canonical) // FIXME: This is bad and redundant, but we ultimately want the choice to be provided by the caller; and this way it shows up on audit searches for digest.Canonical.
-	if err != nil {
-		return false, private.ReusedBlob{}, err
-	}
 	blobPath, _, isConfig, err := d.reference.findBlob(info)
 	if err != nil {
 		return false, private.ReusedBlob{}, err
@@ -280,12 +276,17 @@ func (d *blobCacheDestination) TryReusingBlobWithOptions(ctx context.Context, in
 		f, err := os.Open(blobPath)
 		if err == nil {
 			defer f.Close()
+			cannotChangeDigestReason := ""
+			if !options.CanSubstitute {
+				cannotChangeDigestReason = "in TryReusingBlobWithOptions, substitution is not allowed"
+			}
 			uploadedInfo, err := d.destination.PutBlobWithOptions(ctx, f, info, private.PutBlobOptions{
-				Cache:      options.Cache,
-				IsConfig:   isConfig,
-				Digests:    digestOptions,
-				EmptyLayer: options.EmptyLayer,
-				LayerIndex: options.LayerIndex,
+				Cache:                    options.Cache,
+				IsConfig:                 isConfig,
+				CannotChangeDigestReason: cannotChangeDigestReason,
+				Digests:                  options.Digests,
+				EmptyLayer:               options.EmptyLayer,
+				LayerIndex:               options.LayerIndex,
 			})
 			if err != nil {
 				return false, private.ReusedBlob{}, err

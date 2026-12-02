@@ -844,6 +844,7 @@ func (ic *imageCopier) copyLayer(ctx context.Context, srcInfo types.BlobInfo, to
 
 		reused, reusedBlob, err := ic.c.dest.TryReusingBlobWithOptions(ctx, srcInfo, private.TryReusingBlobOptions{
 			Cache:                   ic.c.blobInfoCache,
+			Digests:                 ic.c.options.digestOptions,
 			CanSubstitute:           canSubstitute,
 			EmptyLayer:              emptyLayer,
 			LayerIndex:              &layerIndex,

@@ -517,7 +517,10 @@ func (s *storageImageDestination) PutBlobPartial(ctx context.Context, chunkAcces
 // If the blob has been successfully reused, returns (true, info, nil).
 // If the transport can not reuse the requested blob, TryReusingBlob returns (false, {}, nil); it returns a non-nil error only on an unexpected failure.
 func (s *storageImageDestination) TryReusingBlobWithOptions(ctx context.Context, blobinfo types.BlobInfo, options private.TryReusingBlobOptions) (bool, private.ReusedBlob, error) {
-	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(options) == "" {
+	if _, err := options.Digests.Choose(digests.Situation{Preexisting: digest.Canonical.FromBytes(nil), CannotChangeAlgorithmReason: "transport does not implement TryReusingBlobWithOptions.Digests yet"}); err != nil {
+		return false, private.ReusedBlob{}, err
+	}
+	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(blobinfo, options) == "" {
 		return false, private.ReusedBlob{}, nil
 	}
 	reused, info, err := s.tryReusingBlobAsPending(blobinfo.Digest, blobinfo.Size, &options)
@@ -997,7 +1000,8 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 
 		// Use tryReusingBlobAsPending, not the top-level TryReusingBlobWithOptions, to prevent recursion via queueOrCommit.
 		has, _, err := s.tryReusingBlobAsPending(info.digest, size, &private.TryReusingBlobOptions{
-			Cache:         none.NoCache,
+			Cache: none.NoCache,
+			// FIXME: Digests should be set — the code does not consume it yet.
 			CanSubstitute: false,
 		})
 		if err != nil {

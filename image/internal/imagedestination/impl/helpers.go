@@ -8,17 +8,32 @@ import (
 	"go.podman.io/image/v5/internal/manifest"
 	"go.podman.io/image/v5/internal/private"
 	compressiontypes "go.podman.io/image/v5/pkg/compression/types"
+	"go.podman.io/image/v5/types"
 )
 
 // ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions returns "" if the original blob passed to TryReusingBlobWithOptions
 // is acceptable based on opts, or a reason (perhaps suitable for debug logs) if it is not.
-func ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(opts private.TryReusingBlobOptions) string {
+func ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(info types.BlobInfo, opts private.TryReusingBlobOptions) string {
 	if !manifest.CandidateCompressionMatchesReuseConditions(manifest.ReuseConditions{
 		PossibleManifestFormats: opts.PossibleManifestFormats,
 		RequiredCompression:     opts.RequiredCompression,
 	}, opts.OriginalCompression) {
 		return fmt.Sprintf("compression %s does not match required %s or MIME types %#v",
 			optionalCompressionName(opts.OriginalCompression), optionalCompressionName(opts.RequiredCompression), opts.PossibleManifestFormats)
+	}
+
+	situation := digests.Situation{
+		Preexisting: info.Digest,
+	}
+	if !opts.CanSubstitute {
+		situation.CannotChangeAlgorithmReason = "in TryReusingBlobWithOptions, substitution is not allowed"
+	}
+	digestAlgorithm, err := opts.Digests.Choose(situation)
+	if err != nil {
+		return "no suitable digest algorithm found: " + err.Error()
+	}
+	if info.Digest.Algorithm() != digestAlgorithm {
+		return fmt.Sprintf("source digest %s does not match preferred %s", info.Digest.Algorithm(), digestAlgorithm)
 	}
 	return ""
 }

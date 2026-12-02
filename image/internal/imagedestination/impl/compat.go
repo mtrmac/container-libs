@@ -72,6 +72,7 @@ func (c *Compat) PutBlob(ctx context.Context, stream io.Reader, inputInfo types.
 func (c *Compat) TryReusingBlob(ctx context.Context, info types.BlobInfo, cache types.BlobInfoCache, canSubstitute bool) (bool, types.BlobInfo, error) {
 	reused, blob, err := c.dest.TryReusingBlobWithOptions(ctx, info, private.TryReusingBlobOptions{
 		Cache:         blobinfocache.FromBlobInfoCache(cache),
+		Digests:       digests.CanonicalDefault(),
 		CanSubstitute: canSubstitute,
 	})
 	if !reused || err != nil {

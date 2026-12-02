@@ -94,6 +94,15 @@ func (w *wrapped) TryReusingBlobWithOptions(ctx context.Context, info types.Blob
 	if !reused || err != nil {
 		return reused, private.ReusedBlob{}, err
 	}
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 blob.Digest,
+		CannotChangeAlgorithmReason: "external transport API does not allow choosing a digest algorithm",
+	}); err != nil {
+		// Return an error, not nil, because the ImageDestination API requires PutBlob/TryReusingBlob to happen in layer order;
+		// TryReusingBlob found a match, but we can’t use the result; _and_ we can’t fall back to PutBlob because that
+		// would be two calls per one layer.
+		return false, private.ReusedBlob{}, err
+	}
 	return true, private.ReusedBlob{
 		Digest:               blob.Digest,
 		Size:                 blob.Size,
