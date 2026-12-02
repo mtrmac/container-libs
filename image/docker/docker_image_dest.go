@@ -183,7 +183,7 @@ func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream 
 		return private.UploadedBlob{}, err
 	}
 	defer res.Body.Close()
-	// FIXME: if the digest is rejected, try falling back.
+	// FIXME: if the digest is rejected, try falling back, including possibly now trying the tryReusingExactBlob check.
 	if res.StatusCode != http.StatusAccepted {
 		logrus.Debugf("Error initiating layer upload, response %#v", *res)
 		return private.UploadedBlob{}, fmt.Errorf("initiating layer upload to %s in %s: %w", uploadURL.Redacted(), d.c.registry, registryHTTPResponseToError(res))
