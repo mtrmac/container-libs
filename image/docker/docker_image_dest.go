@@ -155,7 +155,7 @@ func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream 
 		stream = streamCopy
 	}
 
-	if inputInfo.Digest != "" {
+	if inputInfo.Digest != "" && inputInfo.Digest.Algorithm() == digestAlgorithm {
 		// This should not really be necessary, at least the copy code calls TryReusingBlob automatically.
 		// Still, we need to check, if only because the "initiate upload" endpoint does not have a documented "blob already exists" return value.
 		haveBlob, reusedInfo, err := d.tryReusingExactBlob(ctx, inputInfo, options.Cache)
@@ -341,9 +341,6 @@ func (d *dockerImageDestination) tryReusingExactBlob(ctx context.Context, info t
 // If the blob has been successfully reused, returns (true, info, nil).
 // If the transport can not reuse the requested blob, TryReusingBlob returns (false, {}, nil); it returns a non-nil error only on an unexpected failure.
 func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, info types.BlobInfo, options private.TryReusingBlobOptions) (bool, private.ReusedBlob, error) {
-	if _, err := options.Digests.Choose(digests.Situation{Preexisting: digest.Canonical.FromBytes(nil), CannotChangeAlgorithmReason: "transport does not implement TryReusingBlobWithOptions.Digests yet"}); err != nil {
-		return false, private.ReusedBlob{}, err
-	}
 	if info.Digest == "" {
 		return false, private.ReusedBlob{}, errors.New("Can not check for a blob with unknown digest")
 	}
@@ -375,6 +372,13 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 		CanSubstitute:           options.CanSubstitute,
 		PossibleManifestFormats: options.PossibleManifestFormats,
 		RequiredCompression:     options.RequiredCompression,
+		// options.Digests are not a parameter for CandidateLocations2: the anticipated design is that candidates
+		// for info.Digest will only use the same algorithm as info.Digest, so options.Digests should not affect
+		// the candidate prioritization. The cache might hypothetically use options.Digests to filter candidates
+		// before returning them, but that’s not likely to be a substantial optimization, and the options.Digests
+		// API makes that difficult.
+		// So, ideally, the cache lookup should first check whether info.Digest.Algorithm() is acceptable, and
+		// cheaply return nothing if not. That will happen when working on digest support in BlobInfoCache.
 	})
 	for _, candidate := range candidates {
 		var candidateRepo reference.Named
@@ -414,6 +418,17 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 		if originalCandidateKnownToBeMissing &&
 			candidateRepo.Name() == d.ref.ref.Name() && candidate.Digest == info.Digest {
 			logrus.Debug("... Already tried the primary destination")
+			continue
+		}
+		digestAlgorithm, err := options.Digests.Choose(digests.Situation{
+			Preexisting:                 candidate.Digest,
+			CannotChangeAlgorithmReason: "",
+		})
+		if err != nil { // This should not happen, with CannotChangeAlgorithmReason == "" there is always a valid choice.
+			return false, private.ReusedBlob{}, fmt.Errorf("internal error: choosing a digest algorithm, considering candidate %s: %w", candidate.Digest, err)
+		}
+		if candidate.Digest.Algorithm() != digestAlgorithm {
+			logrus.Debugf("... Digest algorithm %s does not match preferred %s", candidate.Digest.Algorithm(), digestAlgorithm)
 			continue
 		}
 

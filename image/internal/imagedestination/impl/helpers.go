@@ -33,6 +33,10 @@ func ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(info types.Blob
 		return "no suitable digest algorithm found: " + err.Error()
 	}
 	if info.Digest.Algorithm() != digestAlgorithm {
+		// This does not rule out the hypothetical case where the transport can match a blob by info.Digest
+		// and provide a digest using the desired algorithm; but in that case the transport must return the
+		// other digest, using the desired algorithm, i.e. the original candidate alone is not acceptable.
+		// In practice, we are not planning to support matching across algorithms anyway.
 		return fmt.Sprintf("source digest %s does not match preferred %s", info.Digest.Algorithm(), digestAlgorithm)
 	}
 	return ""
