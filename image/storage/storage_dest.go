@@ -1432,7 +1432,7 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 	if s.manifest == nil {
 		return errors.New("Internal error: storageImageDestination.CommitWithOptions() called without PutManifestWithOptions()")
 	}
-	toplevelManifest, _, err := options.UnparsedToplevel.Manifest(ctx)
+	toplevelManifest, _, err := options.UnparsedToplevel.Manifest(ctx) // FIXME: ManifestWithDetails
 	if err != nil {
 		return fmt.Errorf("retrieving top-level manifest: %w", err)
 	}

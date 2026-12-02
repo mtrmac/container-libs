@@ -10,10 +10,10 @@ import (
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
 	internalManifest "go.podman.io/image/v5/internal/manifest"
+	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/set"
 	"go.podman.io/image/v5/manifest"
 	compressiontypes "go.podman.io/image/v5/pkg/compression/types"
-	"go.podman.io/image/v5/types"
 )
 
 // preferredManifestMIMETypes lists manifest MIME types in order of our preference, if we can't use the original manifest and need to convert.
@@ -200,12 +200,12 @@ func determineManifestConversion(in determineManifestConversionInputs) (manifest
 }
 
 // isMultiImage returns true if img is a list of images
-func isMultiImage(ctx context.Context, img types.UnparsedImage) (bool, error) {
-	_, mt, err := img.Manifest(ctx)
+func isMultiImage(ctx context.Context, img private.UnparsedImage) (bool, error) {
+	md, err := img.ManifestWithDetails(ctx)
 	if err != nil {
 		return false, err
 	}
-	return manifest.MIMETypeIsMultiImage(mt), nil
+	return manifest.MIMETypeIsMultiImage(md.MIMEType), nil
 }
 
 // determineListConversion takes the current MIME type of a list of manifests,

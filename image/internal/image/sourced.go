@@ -13,7 +13,7 @@ import (
 )
 
 // FromReference returns a types.ImageCloser implementation for the default instance reading from reference.
-// If reference points to a manifest list, .Manifest() still returns the manifest list,
+// If reference points to a manifest list, .ManifestWithDetails() still returns the manifest list,
 // but other methods transparently return data from an appropriate image instance.
 //
 // The caller must call .Close() on the returned ImageCloser.
@@ -49,7 +49,7 @@ type imageCloser struct {
 }
 
 // FromSource returns a types.ImageCloser implementation for the default instance of source.
-// If source is a manifest list, .Manifest() still returns the manifest list,
+// If source is a manifest list, .ManifestWithDetails() still returns the manifest list,
 // but other methods transparently return data from an appropriate image instance.
 //
 // The caller must call .Close() on the returned ImageCloser.
@@ -90,8 +90,7 @@ func (ic *imageCloser) Close() error {
 // Internal users may depend on methods available in SourcedImage but not (yet?) in types.Image.
 type SourcedImage struct {
 	*UnparsedImage
-	ManifestBlob     []byte // The manifest of the relevant instance
-	ManifestMIMEType string // MIME type of ManifestBlob
+	ManifestDetails private.ManifestDetails // The manifest of the relevant instance, matching guarantees of UnparsedImage.ManifestWithDetails().
 	// Embeds genericManifest, which contains data corresponding to ManifestBlob.
 	// NOTE: The manifest may have been modified in the process; DO NOT reserialize and store genericManifest
 	// if you want to preserve the original manifest; use ManifestBlob directly.
@@ -99,7 +98,7 @@ type SourcedImage struct {
 }
 
 // FromUnparsedImage returns a types.Image implementation for unparsed.
-// If unparsed represents a manifest list, .Manifest() still returns the manifest list,
+// If unparsed represents a manifest list, .ManifestWithDetails() still returns the manifest list,
 // but other methods transparently return data from an appropriate single image.
 //
 // The Image must not be used after the underlying ImageSource is Close()d.
@@ -110,22 +109,21 @@ func FromUnparsedImage(ctx context.Context, sys *types.SystemContext, unparsed *
 	// we want to be able to use unparsed.src.  We could make that an explicit interface, but, well,
 	// this is the only UnparsedImage implementation around, anyway.
 
-	// NOTE: It is essential for signature verification that all parsing done in this object happens on the same manifest which is returned by unparsed.Manifest().
-	manifestBlob, manifestMIMEType, err := unparsed.Manifest(ctx)
+	// NOTE: It is essential for signature verification that all parsing done in this object happens on the same manifest which is returned by unparsed.ManifestWithDetails().
+	manifest, err := unparsed.ManifestWithDetails(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	parsedManifest, err := manifestInstanceFromBlob(ctx, sys, unparsed.src, manifestBlob, manifestMIMEType)
+	parsedManifest, err := manifestInstanceFromBlob(ctx, sys, unparsed.src, manifest.Bytes, manifest.MIMEType)
 	if err != nil {
 		return nil, err
 	}
 
 	return &SourcedImage{
-		UnparsedImage:    unparsed,
-		ManifestBlob:     manifestBlob,
-		ManifestMIMEType: manifestMIMEType,
-		commonImage:      commonImage{genericManifest: parsedManifest},
+		UnparsedImage:   unparsed,
+		ManifestDetails: manifest,
+		commonImage:     commonImage{genericManifest: parsedManifest},
 	}, nil
 }
 
@@ -136,7 +134,12 @@ func (i *SourcedImage) Size() (int64, error) {
 
 // Manifest overrides the UnparsedImage.Manifest to always use the fields which we have already fetched.
 func (i *SourcedImage) Manifest(ctx context.Context) ([]byte, string, error) {
-	return i.ManifestBlob, i.ManifestMIMEType, nil
+	return i.ManifestDetails.Bytes, i.ManifestDetails.MIMEType, nil
+}
+
+// ManifestWithDetails overrides the UnparsedImage.ManifestWithDetails to always use the fields which we have already fetched.
+func (i *SourcedImage) ManifestWithDetails(ctx context.Context) (private.ManifestDetails, error) {
+	return i.ManifestDetails, nil
 }
 
 func (i *SourcedImage) LayerInfosForCopy(ctx context.Context) ([]types.BlobInfo, error) {

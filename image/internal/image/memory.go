@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/types"
 )
 
@@ -39,14 +40,27 @@ func (i *memoryImage) Size() (int64, error) {
 
 // Manifest is like ImageSource.GetManifest, but the result is cached; it is OK to call this however often you need.
 func (i *memoryImage) Manifest(ctx context.Context) ([]byte, string, error) {
+	md, err := i.ManifestWithDetails(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	return md.Bytes, md.MIMEType, nil
+}
+
+// ManifestWithDetails is like ImageSource.GetManifestWithDetails, but the result is cached; it is OK to call this however often you need.
+func (i *memoryImage) ManifestWithDetails(ctx context.Context) (private.ManifestDetails, error) {
 	if i.serializedManifest == nil {
 		m, err := i.genericManifest.serialize()
 		if err != nil {
-			return nil, "", err
+			return private.ManifestDetails{}, err
 		}
 		i.serializedManifest = m
 	}
-	return i.serializedManifest, i.genericManifest.manifestMIMEType(), nil
+	return private.ManifestDetails{
+		Bytes:        i.serializedManifest,
+		MIMEType:     i.genericManifest.manifestMIMEType(),
+		SourceDigest: "",
+	}, nil
 }
 
 // Signatures is like ImageSource.GetSignatures, but the result is cached; it is OK to call this however often you need.

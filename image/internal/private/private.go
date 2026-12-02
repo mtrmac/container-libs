@@ -293,6 +293,15 @@ var _ error = FullBlobResponseError{} // Disambiguate whether *FullBlobResponseE
 // UnparsedImage is an internal extension to the types.UnparsedImage interface.
 type UnparsedImage interface {
 	types.UnparsedImage
+
+	// ManifestWithDetails is like ImageSource.GetManifestWithDetails, but:
+	// - the result is cached; it is OK to call this however often you need.
+	// - MIMEType is set if it can be determined (even if the transport does not provide it)
+	// - SourceDigest is only set if it matches the contents (if the transport returns a non-matching one, it is ignored)
+	//
+	// Users of UnparsedImage are promised that this validates the image
+	// against either i.instanceDigest if set, or against a digest included in i.src.Reference.
+	ManifestWithDetails(ctx context.Context) (ManifestDetails, error)
 	// UntrustedSignatures is like ImageSource.GetSignaturesWithFormat, but the result is cached; it is OK to call this however often you need.
 	UntrustedSignatures(ctx context.Context) ([]signature.Signature, error)
 }

@@ -24,6 +24,24 @@ func FromPublic(unparsed types.UnparsedImage) private.UnparsedImage {
 	}
 }
 
+// ManifestWithDetails is like ImageSource.GetManifestWithDetails, but:
+// - the result is cached; it is OK to call this however often you need.
+// - MIMEType is set if it can be determined (even if the transport does not provide it)
+// - SourceDigest is only set if it matches the contents (if the transport returns a non-matching one, it is ignored)
+//
+// Users of UnparsedImage are promised that this validates the image
+// against either i.instanceDigest if set, or against a digest included in i.src.Reference.
+func (w *wrapped) ManifestWithDetails(ctx context.Context) (private.ManifestDetails, error) {
+	blob, mimeType, err := w.Manifest(ctx)
+	if err != nil {
+		return private.ManifestDetails{}, err
+	}
+	return private.ManifestDetails{
+		Bytes:    blob,
+		MIMEType: mimeType, // "" might be more appropriate but we don’t know that.
+	}, nil
+}
+
 // UntrustedSignatures is like ImageSource.GetSignaturesWithFormat, but the result is cached; it is OK to call this however often you need.
 func (w *wrapped) UntrustedSignatures(ctx context.Context) ([]signature.Signature, error) {
 	sigs, err := w.Signatures(ctx)

@@ -9,6 +9,7 @@ import (
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/testing/mocks"
 	"go.podman.io/image/v5/manifest"
 	"go.podman.io/image/v5/pkg/compression"
@@ -530,6 +531,13 @@ func (f fakeUnparsedImage) Manifest(ctx context.Context) ([]byte, string, error)
 		return nil, "", errors.New("Manifest() directed to fail")
 	}
 	return nil, f.mt, nil
+}
+
+func (f fakeUnparsedImage) ManifestWithDetails(ctx context.Context) (private.ManifestDetails, error) {
+	if f.mt == "" {
+		return private.ManifestDetails{}, errors.New("ManifestWithDetails() directed to fail")
+	}
+	return private.ManifestDetails{MIMEType: f.mt}, nil
 }
 
 func TestIsMultiImage(t *testing.T) {

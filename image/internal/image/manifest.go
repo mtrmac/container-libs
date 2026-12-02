@@ -79,8 +79,8 @@ type genericEditableImage interface {
 type EditableImage interface {
 	genericEditableImage // FIXME?! do we really need 3 interfaces here?
 
-	// Manifest is like ImageSource.GetManifest, but the result is cached; it is OK to call this however often you need.
-	Manifest(ctx context.Context) ([]byte, string, error)
+	// ManifestWithDetails is like ImageSource.GetManifestWithDetails, but the result is cached; it is OK to call this however often you need.
+	ManifestWithDetails(ctx context.Context) (private.ManifestDetails, error)
 }
 
 // EditedImageEdits collects requested edits in EditedImage as named optional arguments.

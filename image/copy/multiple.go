@@ -239,19 +239,14 @@ func determineSpecificImages(options *Options, updatedList internalManifest.List
 // c.policyContext to validate source image admissibility.
 func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte, retErr error) {
 	// Parse the list and get a copy of the original value after it's re-encoded.
-	manifestList, manifestType, err := c.unparsedToplevel.Manifest(ctx)
+	manifestList, err := c.unparsedToplevel.ManifestWithDetails(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading manifest list: %w", err)
 	}
-	// FIXME: originalDigest needs to come from the ImageSource
-	originalDigest, err := manifest.Digest(manifestList)
-	if err != nil {
-		return nil, fmt.Errorf("computing digest of original manifest list: %w", err)
-	}
 
-	originalList, err := internalManifest.ListFromBlob(manifestList, manifestType)
+	originalList, err := internalManifest.ListFromBlob(manifestList.Bytes, manifestList.MIMEType)
 	if err != nil {
-		return nil, fmt.Errorf("parsing manifest list %q: %w", string(manifestList), err)
+		return nil, fmt.Errorf("parsing manifest list %q: %w", string(manifestList.Bytes), err)
 	}
 	updatedList := originalList.CloneInternal()
 
@@ -268,7 +263,7 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 	if named := c.dest.Reference().DockerReference(); named != nil {
 		if digested, ok := named.(reference.Digested); ok {
 			destIsDigestedReference = true
-			matches, err := manifest.MatchesDigest(manifestList, digested.Digest())
+			matches, err := manifest.MatchesDigest(manifestList.Bytes, digested.Digest())
 			if err != nil {
 				return nil, fmt.Errorf("computing digest of source image's manifest: %w", err)
 			}
@@ -281,15 +276,23 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 	// Determine if we're allowed to modify the manifest list.
 	// If we can, set to the empty string. If we can't, set to the reason why.
 	// Compare, and perhaps keep in sync with, the version in copySingleImage.
-	cannotModifyManifestListReason := ""
+	cannotModifyManifestListReason := "" // Still allows storing the same manifest using a different digest
+	cannotChangeManifestDigestReason := ""
 	if len(sigs) > 0 {
 		cannotModifyManifestListReason = "Would invalidate signatures; consider removing them from the multi-platform list"
+		// Not cannotChangeManifestDigestReason: as long as the manifest _matches_ the digest in the
+		// signature, we can store it using a different digest.
 	}
 	if destIsDigestedReference {
 		cannotModifyManifestListReason = "Destination specifies a digest"
+		// Not cannotChangeManifestDigestReason: the destination digest might use a different algorithm
+		// than the source one (if the user really wanted to compute it in advance)
 	}
 	if c.options.PreserveDigests {
 		cannotModifyManifestListReason = "Instructed to preserve digests"
+		if manifestList.SourceDigest != "" {
+			cannotChangeManifestDigestReason = cannotModifyManifestListReason
+		}
 	}
 
 	// Determine if we'll need to convert the manifest list to a different format.
@@ -301,7 +304,7 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 		forceListMIMEType = imgspecv1.MediaTypeImageIndex
 	}
 	// FIXME: This does not take into account cannotModifyManifestListReason.
-	selectedListType, otherManifestMIMETypeCandidates, err := c.determineListConversion(manifestType, c.dest.SupportedManifestMIMETypes(), forceListMIMEType)
+	selectedListType, otherManifestMIMETypeCandidates, err := c.determineListConversion(manifestList.MIMEType, c.dest.SupportedManifestMIMETypes(), forceListMIMEType)
 	if err != nil {
 		return nil, fmt.Errorf("determining manifest list type to write to destination: %w", err)
 	}
@@ -329,7 +332,10 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 			logrus.Debugf("Copying instance %s (%d/%d)", instance.sourceDigest, copyCount, copyLen)
 			c.Printf("Copying image %s (%d/%d)\n", instance.sourceDigest, copyCount, copyLen)
 			unparsedInstance := image.UnparsedInstance(c.rawSource, &instanceOpList[i].sourceDigest)
-			updated, err := c.copySingleImage(ctx, unparsedInstance, &instanceOpList[i].sourceDigest, copySingleImageOptions{requireCompressionFormatMatch: instance.copyForceCompressionFormat})
+			updated, err := c.copySingleImage(ctx, unparsedInstance, &instanceOpList[i].sourceDigest, copySingleImageOptions{
+				cannotChangeManifestDigestInParentReason: cannotModifyManifestListReason,
+				requireCompressionFormatMatch:            instance.copyForceCompressionFormat,
+			})
 			if err != nil {
 				return nil, fmt.Errorf("copying image %d/%d from manifest list: %w", copyCount, copyLen, err)
 			}
@@ -348,9 +354,10 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 			c.Printf("Replicating image %s (%d/%d)\n", instance.sourceDigest, copyCount, copyLen)
 			unparsedInstance := image.UnparsedInstance(c.rawSource, &instanceOpList[i].sourceDigest)
 			updated, err := c.copySingleImage(ctx, unparsedInstance, &instanceOpList[i].sourceDigest, copySingleImageOptions{
-				requireCompressionFormatMatch: true,
-				compressionFormat:             &instance.cloneCompressionVariant.Algorithm,
-				compressionLevel:              instance.cloneCompressionVariant.Level,
+				cannotChangeManifestDigestInParentReason: cannotModifyManifestListReason,
+				requireCompressionFormatMatch:            true,
+				compressionFormat:                        &instance.cloneCompressionVariant.Algorithm,
+				compressionLevel:                         instance.cloneCompressionVariant.Level,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("replicating image %d/%d from manifest list: %w", copyCount, copyLen, err)
@@ -383,6 +390,7 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 
 	// Iterate through supported list types, preferred format first.
 	c.Printf("Writing manifest list to image destination\n")
+	var updatedManifestList []byte
 	var errs []string
 	for _, thisListType := range append([]string{selectedListType}, otherManifestMIMETypeCandidates...) {
 		var attemptedList internalManifest.ListPublic = updatedList
@@ -416,7 +424,7 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 			logrus.Debugf("Manifest list has been updated")
 		} else {
 			// We can just use the original value, so use it instead of the one we just rebuilt, so that we don't change the digest.
-			attemptedManifestList = manifestList
+			attemptedManifestList = manifestList.Bytes
 		}
 
 		// Save the manifest list.
@@ -424,8 +432,8 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 			Digests: c.options.digestOptions,
 
 			IsInstance:               false,
-			OriginalDigest:           originalDigest,
-			CannotChangeDigestReason: cannotModifyManifestListReason,
+			OriginalDigest:           manifestList.SourceDigest,
+			CannotChangeDigestReason: cannotChangeManifestDigestReason,
 		})
 		if err != nil {
 			logrus.Debugf("Upload of manifest list type %s failed: %v", thisListType, err)
@@ -433,7 +441,7 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 			continue
 		}
 		errs = nil
-		manifestList = attemptedManifestList
+		updatedManifestList = attemptedManifestList
 		break
 	}
 	if errs != nil {
@@ -441,7 +449,7 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 	}
 
 	// Sign the manifest list.
-	newSigs, err := c.createSignatures(ctx, manifestList, c.options.SignIdentity)
+	newSigs, err := c.createSignatures(ctx, updatedManifestList, c.options.SignIdentity)
 	if err != nil {
 		return nil, err
 	}
@@ -452,5 +460,5 @@ func (c *copier) copyMultipleImages(ctx context.Context) (copiedManifest []byte,
 		return nil, fmt.Errorf("writing signatures: %w", err)
 	}
 
-	return manifestList, nil
+	return updatedManifestList, nil
 }

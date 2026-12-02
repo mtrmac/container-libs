@@ -3,6 +3,7 @@ package mocks
 import (
 	"context"
 
+	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/signature"
 	"go.podman.io/image/v5/types"
 )
@@ -17,6 +18,11 @@ func (ref ForbiddenUnparsedImage) Reference() types.ImageReference {
 
 // Manifest is a mock that panics.
 func (ref ForbiddenUnparsedImage) Manifest(ctx context.Context) ([]byte, string, error) {
+	panic("unexpected call to a mock function")
+}
+
+// ManifestWithDetails is a mock that panics.
+func (ref ForbiddenUnparsedImage) ManifestWithDetails(ctx context.Context) (private.ManifestDetails, error) {
 	panic("unexpected call to a mock function")
 }
 

@@ -37,22 +37,27 @@ type imageCopier struct {
 	c *copier
 	// WARNING: If you are adding new reasons to change manifestEdits (even indirectly by changing
 	// layer or config digests), also update the canAvoidCopyEntirely short-circuit conditions.
-	manifestEdits                 image.EditedImageEdits
-	manifestEditInfo              image.EditedImageInfo
-	src                           *image.SourcedImage
-	manifestConversionPlan        manifestConversionPlan
-	diffIDsAreNeeded              bool
-	cannotModifyManifestReason    string // The reason the manifest cannot be modified, or an empty string if it can
-	canSubstituteBlobs            bool
-	compressionFormat             *compressiontypes.Algorithm // Compression algorithm to use, if the user explicitly requested one, or nil.
-	compressionLevel              *int
-	requireCompressionFormatMatch bool
+	manifestEdits                    image.EditedImageEdits
+	manifestEditInfo                 image.EditedImageInfo
+	src                              *image.SourcedImage
+	manifestConversionPlan           manifestConversionPlan
+	diffIDsAreNeeded                 bool
+	cannotModifyManifestReason       string // The reason the manifest cannot be modified, or an empty string if it can; still allows storing the same manifest using a different digest
+	cannotChangeManifestDigestReason string // The reason the manifest digest cannot be changed, or an empty string if it can
+	canSubstituteBlobs               bool
+	compressionFormat                *compressiontypes.Algorithm // Compression algorithm to use, if the user explicitly requested one, or nil.
+	compressionLevel                 *int
+	requireCompressionFormatMatch    bool
 }
 
 type copySingleImageOptions struct {
-	requireCompressionFormatMatch bool
-	compressionFormat             *compressiontypes.Algorithm // Compression algorithm to use, if the user explicitly requested one, or nil.
-	compressionLevel              *int
+	// A caller-side reason the manifest digest cannot be changed, or "" if it can.
+	// (There may be other reasons why the manifest digest cannot be changed.
+	// E.g. a signature on a manifest list causes this field to be set, options.PreserveDigests does not.)
+	cannotChangeManifestDigestInParentReason string
+	requireCompressionFormatMatch            bool
+	compressionFormat                        *compressiontypes.Algorithm // Compression algorithm to use, if the user explicitly requested one, or nil.
+	compressionLevel                         *int
 }
 
 // copySingleImageResult carries data produced by copySingleImage
@@ -95,16 +100,16 @@ func (c *copier) copySingleImage(ctx context.Context, unparsedImage *image.Unpar
 	if named := c.dest.Reference().DockerReference(); named != nil {
 		if digested, ok := named.(reference.Digested); ok {
 			destIsDigestedReference = true
-			matches, err := manifest.MatchesDigest(src.ManifestBlob, digested.Digest())
+			matches, err := manifest.MatchesDigest(src.ManifestDetails.Bytes, digested.Digest())
 			if err != nil {
 				return copySingleImageResult{}, fmt.Errorf("computing digest of source image's manifest: %w", err)
 			}
 			if !matches {
-				manifestList, _, err := c.unparsedToplevel.Manifest(ctx)
+				manifestList, err := c.unparsedToplevel.ManifestWithDetails(ctx)
 				if err != nil {
 					return copySingleImageResult{}, fmt.Errorf("reading manifest from source image: %w", err)
 				}
-				matches, err = manifest.MatchesDigest(manifestList, digested.Digest())
+				matches, err = manifest.MatchesDigest(manifestList.Bytes, digested.Digest())
 				if err != nil {
 					return copySingleImageResult{}, fmt.Errorf("computing digest of source image's manifest: %w", err)
 				}
@@ -130,14 +135,26 @@ func (c *copier) copySingleImage(ctx context.Context, unparsedImage *image.Unpar
 	// If we can, set to the empty string. If we can't, set to the reason why.
 	// Compare, and perhaps keep in sync with, the version in copyMultipleImages.
 	cannotModifyManifestReason := ""
+	cannotChangeManifestDigestReason := ""
+	if opts.cannotChangeManifestDigestInParentReason != "" { // Implies there _is_ a digest, i.e. targetInstance != nil
+		cannotModifyManifestReason = "Digest in parent cannot be modified: " + opts.cannotChangeManifestDigestInParentReason
+		cannotChangeManifestDigestReason = cannotModifyManifestReason
+	}
 	if len(sigs) > 0 {
 		cannotModifyManifestReason = "Would invalidate signatures"
+		// Not cannotChangeManifestDigestReason: as long as the manifest _matches_ the digest in the
+		// signature, we can store it using a different digest.
 	}
 	if destIsDigestedReference {
 		cannotModifyManifestReason = "Destination specifies a digest"
+		// Not cannotChangeManifestDigestReason: the destination digest might use a different algorithm
+		// than the source one (if the user really wanted to compute it in advance)
 	}
 	if c.options.PreserveDigests {
 		cannotModifyManifestReason = "Instructed to preserve digests"
+		if src.ManifestDetails.SourceDigest != "" {
+			cannotChangeManifestDigestReason = cannotModifyManifestReason
+		}
 	}
 
 	ic := imageCopier{
@@ -149,8 +166,9 @@ func (c *copier) copySingleImage(ctx context.Context, unparsedImage *image.Unpar
 		},
 		src: src,
 		// manifestConversionPlan and diffIDsAreNeeded are computed later
-		cannotModifyManifestReason:    cannotModifyManifestReason,
-		requireCompressionFormatMatch: opts.requireCompressionFormatMatch,
+		cannotModifyManifestReason:       cannotModifyManifestReason,
+		cannotChangeManifestDigestReason: cannotChangeManifestDigestReason,
+		requireCompressionFormatMatch:    opts.requireCompressionFormatMatch,
 	}
 	if opts.compressionFormat != nil {
 		ic.compressionFormat = opts.compressionFormat
@@ -199,7 +217,7 @@ func (c *copier) copySingleImage(ctx context.Context, unparsedImage *image.Unpar
 	destRequiresOciEncryption := (isEncrypted(src) && ic.c.options.OciDecryptConfig == nil) || c.options.OciEncryptLayers != nil
 
 	ic.manifestConversionPlan, err = determineManifestConversion(determineManifestConversionInputs{
-		srcMIMEType:                    ic.src.ManifestMIMEType,
+		srcMIMEType:                    ic.src.ManifestDetails.MIMEType,
 		destSupportedManifestMIMETypes: ic.c.dest.SupportedManifestMIMETypes(),
 		forceManifestMIMEType:          c.options.ForceManifestMIMEType,
 		requestedCompressionFormat:     ic.compressionFormat,
@@ -430,21 +448,34 @@ func (ic *imageCopier) compareImageDestinationManifestEqual(ctx context.Context,
 	}
 	defer destImageSource.Close()
 
-	destManifest, destManifestType, err := destImageSource.GetManifest(ctx, targetInstance)
+	destManifest, err := destImageSource.GetManifestWithDetails(ctx, targetInstance)
 	if err != nil {
 		logrus.Debugf("Unable to get destination image %s/%s manifest: %v", transports.ImageName(destImageSource.Reference()), targetInstance, err)
 		return nil, nil
 	}
 
-	if !bytes.Equal(ic.src.ManifestBlob, destManifest) {
+	if !bytes.Equal(ic.src.ManifestDetails.Bytes, destManifest.Bytes) {
 		logrus.Debugf("Source and destination manifests differ")
 		return nil, nil
 	}
 	logrus.Debugf("Destination already matches the source manifest")
 
-	srcManifestDigest, err := manifest.Digest(ic.src.ManifestBlob)
-	if err != nil {
-		return nil, fmt.Errorf("calculating manifest digest: %w", err)
+	var destManifestDigest digest.Digest
+	if destManifest.SourceDigest != "" {
+		matches, err := manifest.MatchesDigest(destManifest.Bytes, destManifest.SourceDigest)
+		if err != nil {
+			return nil, fmt.Errorf("computing manifest digest: %w", err)
+		}
+		if !matches {
+			return nil, fmt.Errorf("destination %s reports manifest digest %q which does not match the actual manifest", transports.ImageName(ic.c.dest.Reference()), destManifest.SourceDigest)
+		}
+		destManifestDigest = destManifest.SourceDigest
+	} else {
+		d, err := manifest.Digest(destManifest.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("calculating manifest digest: %w", err)
+		}
+		destManifestDigest = d
 	}
 
 	compressionAlgos := set.New[string]()
@@ -465,9 +496,9 @@ func (ic *imageCopier) compareImageDestinationManifestEqual(ctx context.Context,
 
 	// Destination and source manifests, types and digests should all be equivalent
 	return &copySingleImageResult{
-		manifest:              destManifest,
-		manifestMIMEType:      destManifestType,
-		manifestDigest:        srcManifestDigest,
+		manifest:              destManifest.Bytes,
+		manifestMIMEType:      destManifest.MIMEType,
+		manifestDigest:        destManifestDigest,
 		compressionAlgorithms: algos,
 	}, nil
 }
@@ -496,7 +527,7 @@ func (ic *imageCopier) copyLayers(ctx context.Context) ([]compressiontypes.Algor
 
 	// The manifest is used to extract the information whether a given
 	// layer is empty.
-	man, err := manifest.FromBlob(ic.src.ManifestBlob, ic.src.ManifestMIMEType)
+	man, err := manifest.FromBlob(ic.src.ManifestDetails.Bytes, ic.src.ManifestDetails.MIMEType)
 	if err != nil {
 		return nil, err
 	}
@@ -646,7 +677,7 @@ func (ic *imageCopier) copyUpdatedConfigAndManifest(ctx context.Context, instanc
 		pendingImage = pi
 	}
 
-	manifestBytes, manifestMIMEType, err := pendingImage.Manifest(ctx)
+	updatedManifest, err := pendingImage.ManifestWithDetails(ctx)
 	if err != nil {
 		return nil, "", fmt.Errorf("reading manifest: %w", err)
 	}
@@ -655,19 +686,21 @@ func (ic *imageCopier) copyUpdatedConfigAndManifest(ctx context.Context, instanc
 	var originalDigest digest.Digest
 	if instanceDigest != nil {
 		originalDigest = *instanceDigest
+	} else if updatedManifest.SourceDigest != "" {
+		originalDigest = updatedManifest.SourceDigest
 	}
-	manifestDigest, err := ic.c.dest.PutManifestWithOptions(ctx, manifestBytes, manifestMIMEType, private.PutManifestOptions{
+	manifestDigest, err := ic.c.dest.PutManifestWithOptions(ctx, updatedManifest.Bytes, updatedManifest.MIMEType, private.PutManifestOptions{
 		Digests: ic.c.options.digestOptions,
 
 		IsInstance:               instanceDigest != nil,
 		OriginalDigest:           originalDigest,
-		CannotChangeDigestReason: ic.cannotModifyManifestReason,
+		CannotChangeDigestReason: ic.cannotChangeManifestDigestReason,
 	})
 	if err != nil {
-		logrus.Debugf("Error %v while writing manifest %q", err, string(manifestBytes))
+		logrus.Debugf("Error %v while writing manifest %q", err, string(updatedManifest.Bytes))
 		return nil, "", fmt.Errorf("writing manifest: %w", err)
 	}
-	return manifestBytes, manifestDigest, nil
+	return updatedManifest.Bytes, manifestDigest, nil
 }
 
 // copyConfig copies config.json, if any, from src to dest,

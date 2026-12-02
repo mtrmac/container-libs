@@ -283,7 +283,7 @@ func (s *storageImageSource) GetManifestWithDetails(ctx context.Context, instanc
 			}
 		}
 		// If the user did not specify a digest, or this is an old image stored before manifestBigDataKey was introduced, use the default manifest.
-		// Note that the manifest may not match the expected digest, and that is likely to fail eventually, e.g. in c/image/image/UnparsedImage.Manifest().
+		// Note that the manifest may not match the expected digest, and that is likely to fail eventually, e.g. in c/image/image/UnparsedImage.ManifestWithDetails().
 		if s.cachedManifest == nil {
 			// FIXME: This is racy, ImageDigestBigDataKey can be overwritten between the calls to
 			// ImageBigData and ImageBigDataDigest. We should add a new operation that returns both.

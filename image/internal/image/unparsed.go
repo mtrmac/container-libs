@@ -5,10 +5,12 @@ import (
 	"fmt"
 
 	"github.com/opencontainers/go-digest"
+	"github.com/sirupsen/logrus"
 	"go.podman.io/image/v5/docker/reference"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/signature"
 	"go.podman.io/image/v5/manifest"
+	"go.podman.io/image/v5/transports"
 	"go.podman.io/image/v5/types"
 )
 
@@ -22,6 +24,7 @@ type UnparsedImage struct {
 	// A private cache for ManifestWithDetails(); nil if not yet known.
 	// MIMEType is set if it can be determined (i.e. if the transport does not provide it,
 	// we cache the guess).
+	// SourceDigest is unmodified, i.e. not validated.
 	cachedManifest   *private.ManifestDetails
 	cachedSignatures []signature.Signature // A private cache for Signatures(); nil if not yet known.
 }
@@ -64,6 +67,7 @@ func (i *UnparsedImage) Manifest(ctx context.Context) ([]byte, string, error) {
 // ManifestWithDetails is like ImageSource.GetManifestWithDetails, but:
 // - the result is cached; it is OK to call this however often you need.
 // - MIMEType is set if it can be determined (even if the transport does not provide it)
+// - SourceDigest is only set if it matches the contents (if the transport returns a non-matching one, it is ignored)
 //
 // Users of UnparsedImage are promised that this validates the image
 // against either i.instanceDigest if set, or against a digest included in i.src.Reference.
@@ -74,19 +78,35 @@ func (i *UnparsedImage) ManifestWithDetails(ctx context.Context) (private.Manife
 			return private.ManifestDetails{}, err
 		}
 
-		// ImageSource.GetManifest does not do digest verification, but we do;
+		// ImageSource.GetManifest does not do expectedDigest verification, but we do;
 		// this immediately protects also any user of types.Image.
-		if digest, haveDigest := i.expectedManifestDigest(); haveDigest {
-			matches, err := manifest.MatchesDigest(md.Bytes, digest)
+		expectedDigest, haveExpectedDigest := i.expectedManifestDigest()
+		if haveExpectedDigest {
+			matches, err := manifest.MatchesDigest(md.Bytes, expectedDigest)
 			if err != nil {
 				return private.ManifestDetails{}, fmt.Errorf("computing manifest digest: %w", err)
 			}
 			if !matches {
-				return private.ManifestDetails{}, fmt.Errorf("Manifest does not match provided manifest digest %s", digest)
+				return private.ManifestDetails{}, fmt.Errorf("Manifest does not match provided manifest digest %s", expectedDigest)
 			}
 		}
 		if md.MIMEType == "" {
 			md.MIMEType = manifest.GuessMIMEType(md.Bytes) // May still be "", e.g. if the data is not valid JSON.
+		}
+		if md.SourceDigest != "" {
+			logrus.Debugf("%s reports manifest digest %q", transports.ImageName(i.Reference()), md.SourceDigest)
+			if haveExpectedDigest && md.SourceDigest == expectedDigest {
+				// We have validated the digest above, no need to compute it again
+			} else {
+				matches, err := manifest.MatchesDigest(md.Bytes, md.SourceDigest)
+				if err != nil {
+					return private.ManifestDetails{}, fmt.Errorf("computing manifest digest: %w", err)
+				}
+				if !matches {
+					logrus.Warningf("%s reports manifest digest %q which does not match the actual manifest", transports.ImageName(i.Reference()), md.SourceDigest)
+					md.SourceDigest = ""
+				}
+			}
 		}
 
 		i.cachedManifest = &md
