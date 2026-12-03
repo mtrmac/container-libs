@@ -1308,10 +1308,26 @@ func (c *dockerClient) getExtensionsSignatures(ctx context.Context, ref dockerRe
 
 // sigstoreAttachmentTag returns a sigstore attachment tag for the specified digest.
 func sigstoreAttachmentTag(d digest.Digest) (string, error) {
+	// The tag length has a limit of 128 characters, which may be too little
+	// (e.g. sha512 digests don’t fit).
+	// This truncation schema is defined in https://github.com/opencontainers/distribution-spec/blob/main/spec.md#referrers-tag-schema ,
+	// assume it will be used for the sigstore tag convention as well.
+	// FIXME: Actually propose that upstream.
+	const maxAlgoLength = 32
+	const maxEncodedLength = 64
+
 	if err := d.Validate(); err != nil { // Make sure d.String() doesn’t contain any unexpected characters
 		return "", err
 	}
-	return strings.Replace(d.String(), ":", "-", 1) + ".sig", nil
+	algo := d.Algorithm().String()
+	if len(algo) > maxAlgoLength {
+		algo = algo[:maxAlgoLength]
+	}
+	encoded := d.Encoded()
+	if len(encoded) > maxEncodedLength {
+		encoded = encoded[:maxEncodedLength]
+	}
+	return algo + "-" + encoded + ".sig", nil
 }
 
 // Close removes resources associated with an initialized dockerClient, if any.

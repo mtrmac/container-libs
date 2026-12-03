@@ -840,10 +840,7 @@ func (s *dockerImageSource) manifestDigest(ctx context.Context, instanceDigest *
 		return *instanceDigest, nil
 	}
 	if digested, ok := s.physicalRef.ref.(reference.Digested); ok {
-		d := digested.Digest()
-		if d.Algorithm() == digest.Canonical {
-			return d, nil
-		}
+		return digested.Digest(), nil
 	}
 	if err := s.ensureManifestIsLoaded(ctx); err != nil {
 		return "", err
@@ -990,6 +987,8 @@ func (s *dockerImageSource) appendSignaturesFromSigstoreAttachments(ctx context.
 	for layerIndex, layer := range ociManifest.Layers {
 		// Note that this copies all kinds of attachments: attestations, and whatever else is there,
 		// not just signatures. We leave the signature consumers to decide based on the MIME type.
+		// Also, sigstoreAttachmentTag may truncate the manifestDigest value, so we might actually
+		// get attachments for unrelated images if this results in a collision.
 		logrus.Debugf("Fetching sigstore attachment %d/%d: %s", layerIndex+1, len(ociManifest.Layers), layer.Digest.String())
 		// We don’t benefit from a real BlobInfoCache here because we never try to reuse/mount attachment payloads.
 		// That might eventually need to change if payloads grow to be not just signatures, but something

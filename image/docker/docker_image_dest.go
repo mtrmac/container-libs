@@ -841,8 +841,13 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 		annotations := sig.UntrustedAnnotations()
 
 		alreadyOnRegistry := false
+		// Match only using the manifests’ algorithm:
+		// - we don’t risk weak-algorithm collisions on strong-algorithm uploads
+		// - we can only compute the digest once instead of doing it for every layer
+		//   (or caching the payload blob digests per algorithm)
+		payloadBlobDigest := manifestDigest.Algorithm().FromBytes(payloadBlob)
 		for _, layer := range ociManifest.Layers {
-			if layerMatchesSigstoreSignature(layer, mimeType, payloadBlob, annotations) {
+			if layerMatchesSigstoreSignature(layer, mimeType, payloadBlob, payloadBlobDigest, annotations) {
 				logrus.Debugf("Signature with digest %s already exists on the registry", layer.Digest.String())
 				alreadyOnRegistry = true
 				break
@@ -855,7 +860,7 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 		// We don’t benefit from a real BlobInfoCache here because we never try to reuse/mount attachment payloads.
 		// That might eventually need to change if payloads grow to be not just signatures, but something
 		// significantly large.
-		sigDesc, err := d.putBlobBytesAsOCI(ctx, payloadBlob, mimeType, private.PutBlobOptions{
+		sigDesc, err := d.putBlobBytesAsOCI(ctx, payloadBlob, mimeType, manifestDigest.Algorithm(), private.PutBlobOptions{
 			Cache:      none.NoCache,
 			IsConfig:   false,
 			Digests:    digestOptions,
@@ -877,7 +882,7 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 	}
 	logrus.Debugf("Uploading updated sigstore attachment config")
 	// We don’t benefit from a real BlobInfoCache here because we never try to reuse/mount configs.
-	configDesc, err := d.putBlobBytesAsOCI(ctx, configBlob, imgspecv1.MediaTypeImageConfig, private.PutBlobOptions{
+	configDesc, err := d.putBlobBytesAsOCI(ctx, configBlob, imgspecv1.MediaTypeImageConfig, manifestDigest.Algorithm(), private.PutBlobOptions{
 		Cache:      none.NoCache,
 		IsConfig:   true,
 		Digests:    digestOptions,
@@ -909,15 +914,11 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 }
 
 func layerMatchesSigstoreSignature(layer imgspecv1.Descriptor, mimeType string,
-	payloadBlob []byte, annotations map[string]string,
+	payloadBlob []byte, payloadBlobDigest digest.Digest, annotations map[string]string,
 ) bool {
 	if layer.MediaType != mimeType ||
 		layer.Size != int64(len(payloadBlob)) ||
-		// This is not quite correct, we should use the layer’s digest algorithm.
-		// But right now we don’t want to deal with corner cases like bad digest formats
-		// or unavailable algorithms; in the worst case we end up with duplicate signature
-		// entries.
-		layer.Digest.String() != digest.FromBytes(payloadBlob).String() ||
+		layer.Digest != payloadBlobDigest ||
 		!maps.Equal(layer.Annotations, annotations) {
 		return false
 	}
@@ -926,8 +927,8 @@ func layerMatchesSigstoreSignature(layer imgspecv1.Descriptor, mimeType string,
 
 // putBlobBytesAsOCI uploads a blob with the specified contents, and returns an appropriate
 // OCI descriptor.
-func (d *dockerImageDestination) putBlobBytesAsOCI(ctx context.Context, contents []byte, mimeType string, options private.PutBlobOptions) (imgspecv1.Descriptor, error) {
-	blobDigest := digest.FromBytes(contents)
+func (d *dockerImageDestination) putBlobBytesAsOCI(ctx context.Context, contents []byte, mimeType string, digestAlgorithm digest.Algorithm, options private.PutBlobOptions) (imgspecv1.Descriptor, error) {
+	blobDigest := digestAlgorithm.FromBytes(contents)
 	info, err := d.PutBlobWithOptions(ctx, bytes.NewReader(contents),
 		types.BlobInfo{
 			Digest:    blobDigest,
