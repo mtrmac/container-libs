@@ -51,7 +51,8 @@ type dockerImageSource struct {
 	physicalRef dockerReference // The actual reference we are accessing (possibly a mirror). This must satisfy !isUnknownDigest
 	c           *dockerClient
 	// State
-	cachedManifest *private.ManifestDetails // nil if not loaded yet. If set, SourceDigest is always populated.
+	// nil if not loaded yet. If set, SourceDigest is always populated, and matches Bytes.
+	cachedManifest *private.ManifestDetails
 
 	// Mirror fallback: when a blob fetch fails with a fallback-worthy error,
 	// try remaining pull sources before giving up. Protected by mirrorMu.
