@@ -95,7 +95,7 @@ func (c *copier) copySingleImage(ctx context.Context, unparsedImage *image.Unpar
 	if named := c.dest.Reference().DockerReference(); named != nil {
 		if digested, ok := named.(reference.Digested); ok {
 			destIsDigestedReference = true
-			matches, err := manifest.MatchesDigest(src.ManifestBlob, digested.Digest())
+			matches, err := manifest.MatchesDigest(src.ManifestDetails.Bytes, digested.Digest())
 			if err != nil {
 				return copySingleImageResult{}, fmt.Errorf("computing digest of source image's manifest: %w", err)
 			}
@@ -199,7 +199,7 @@ func (c *copier) copySingleImage(ctx context.Context, unparsedImage *image.Unpar
 	destRequiresOciEncryption := (isEncrypted(src) && ic.c.options.OciDecryptConfig == nil) || c.options.OciEncryptLayers != nil
 
 	ic.manifestConversionPlan, err = determineManifestConversion(determineManifestConversionInputs{
-		srcMIMEType:                    ic.src.ManifestMIMEType,
+		srcMIMEType:                    ic.src.ManifestDetails.MIMEType,
 		destSupportedManifestMIMETypes: ic.c.dest.SupportedManifestMIMETypes(),
 		forceManifestMIMEType:          c.options.ForceManifestMIMEType,
 		requestedCompressionFormat:     ic.compressionFormat,
@@ -436,7 +436,7 @@ func (ic *imageCopier) compareImageDestinationManifestEqual(ctx context.Context,
 		return nil, nil
 	}
 
-	if !bytes.Equal(ic.src.ManifestBlob, destManifest.Bytes) {
+	if !bytes.Equal(ic.src.ManifestDetails.Bytes, destManifest.Bytes) {
 		logrus.Debugf("Source and destination manifests differ")
 		return nil, nil
 	}
@@ -496,7 +496,7 @@ func (ic *imageCopier) copyLayers(ctx context.Context) ([]compressiontypes.Algor
 
 	// The manifest is used to extract the information whether a given
 	// layer is empty.
-	man, err := manifest.FromBlob(ic.src.ManifestBlob, ic.src.ManifestMIMEType)
+	man, err := manifest.FromBlob(ic.src.ManifestDetails.Bytes, ic.src.ManifestDetails.MIMEType)
 	if err != nil {
 		return nil, err
 	}
@@ -646,24 +646,24 @@ func (ic *imageCopier) copyUpdatedConfigAndManifest(ctx context.Context, instanc
 		pendingImage = pi
 	}
 
-	man, _, err := pendingImage.Manifest(ctx)
+	updatedManifest, err := pendingImage.ManifestWithDetails(ctx)
 	if err != nil {
 		return nil, "", fmt.Errorf("reading manifest: %w", err)
 	}
 
 	ic.c.Printf("Writing manifest to image destination\n")
-	manifestDigest, err := manifest.Digest(man)
+	manifestDigest, err := manifest.Digest(updatedManifest.Bytes)
 	if err != nil {
 		return nil, "", err
 	}
 	if instanceDigest != nil {
 		instanceDigest = &manifestDigest
 	}
-	if err := ic.c.dest.PutManifest(ctx, man, instanceDigest); err != nil {
-		logrus.Debugf("Error %v while writing manifest %q", err, string(man))
+	if err := ic.c.dest.PutManifest(ctx, updatedManifest.Bytes, instanceDigest); err != nil {
+		logrus.Debugf("Error %v while writing manifest %q", err, string(updatedManifest.Bytes))
 		return nil, "", fmt.Errorf("writing manifest: %w", err)
 	}
-	return man, manifestDigest, nil
+	return updatedManifest.Bytes, manifestDigest, nil
 }
 
 // copyConfig copies config.json, if any, from src to dest,
