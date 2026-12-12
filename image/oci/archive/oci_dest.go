@@ -155,19 +155,21 @@ func (d *ociArchiveImageDestination) TryReusingBlobWithOptions(ctx context.Conte
 	return d.unpackedDest.TryReusingBlobWithOptions(ctx, info, options)
 }
 
-// PutManifest writes the manifest to the destination.
-// If instanceDigest is not nil, it contains a digest of the specific manifest instance to overwrite the manifest for (when
-// the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-// It is expected but not enforced that the instanceDigest, when specified, matches the digest of `manifest` as generated
-// by `manifest.Digest()`.
-func (d *ociArchiveImageDestination) PutManifest(ctx context.Context, m []byte, instanceDigest *digest.Digest) error {
-	return d.unpackedDest.PutManifest(ctx, m, instanceDigest)
+// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+// and returns a digest that can be used to refer to the manifest: this must be set
+// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+// are meaningless in the transport.
+//
+// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+func (d *ociArchiveImageDestination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
+	return d.unpackedDest.PutManifestWithOptions(ctx, manifestBytes, manifestMIMEType, options)
 }
 
 // PutSignaturesWithFormat writes a set of signatures to the destination.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to write or overwrite the signatures for
 // (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-// MUST be called after PutManifest (signatures may reference manifest contents).
+// MUST be called after PutManifestWithOptions (signatures may reference manifest contents).
 func (d *ociArchiveImageDestination) PutSignaturesWithFormat(ctx context.Context, signatures []signature.Signature, instanceDigest *digest.Digest) error {
 	return d.unpackedDest.PutSignaturesWithFormat(ctx, signatures, instanceDigest)
 }
