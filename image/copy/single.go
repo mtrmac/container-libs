@@ -100,11 +100,11 @@ func (c *copier) copySingleImage(ctx context.Context, unparsedImage *image.Unpar
 				return copySingleImageResult{}, fmt.Errorf("computing digest of source image's manifest: %w", err)
 			}
 			if !matches {
-				manifestList, _, err := c.unparsedToplevel.Manifest(ctx)
+				manifestList, err := c.unparsedToplevel.ManifestWithDetails(ctx)
 				if err != nil {
 					return copySingleImageResult{}, fmt.Errorf("reading manifest from source image: %w", err)
 				}
-				matches, err = manifest.MatchesDigest(manifestList, digested.Digest())
+				matches, err = manifest.MatchesDigest(manifestList.Bytes, digested.Digest())
 				if err != nil {
 					return copySingleImageResult{}, fmt.Errorf("computing digest of source image's manifest: %w", err)
 				}
@@ -430,19 +430,19 @@ func (ic *imageCopier) compareImageDestinationManifestEqual(ctx context.Context,
 	}
 	defer destImageSource.Close()
 
-	destManifest, destManifestType, err := destImageSource.GetManifest(ctx, targetInstance)
+	destManifest, err := destImageSource.GetManifestWithDetails(ctx, targetInstance)
 	if err != nil {
 		logrus.Debugf("Unable to get destination image %s/%s manifest: %v", transports.ImageName(destImageSource.Reference()), targetInstance, err)
 		return nil, nil
 	}
 
-	if !bytes.Equal(ic.src.ManifestBlob, destManifest) {
+	if !bytes.Equal(ic.src.ManifestBlob, destManifest.Bytes) {
 		logrus.Debugf("Source and destination manifests differ")
 		return nil, nil
 	}
 	logrus.Debugf("Destination already matches the source manifest")
 
-	srcManifestDigest, err := manifest.Digest(ic.src.ManifestBlob)
+	destManifestDigest, err := manifest.Digest(destManifest.Bytes)
 	if err != nil {
 		return nil, fmt.Errorf("calculating manifest digest: %w", err)
 	}
@@ -465,9 +465,9 @@ func (ic *imageCopier) compareImageDestinationManifestEqual(ctx context.Context,
 
 	// Destination and source manifests, types and digests should all be equivalent
 	return &copySingleImageResult{
-		manifest:              destManifest,
-		manifestMIMEType:      destManifestType,
-		manifestDigest:        srcManifestDigest,
+		manifest:              destManifest.Bytes,
+		manifestMIMEType:      destManifest.MIMEType,
+		manifestDigest:        destManifestDigest,
 		compressionAlgorithms: algos,
 	}, nil
 }

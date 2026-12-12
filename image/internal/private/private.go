@@ -219,7 +219,7 @@ type CommitOptions struct {
 	// UnparsedToplevel contains data about the top-level manifest of the source (which may be a single-arch image or a manifest list
 	// if PutManifest was only called for the single-arch image with instanceDigest == nil), primarily to allow lookups by the
 	// original manifest list digest, if desired.
-	UnparsedToplevel types.UnparsedImage
+	UnparsedToplevel UnparsedImage
 	// ReportResolvedReference, if set, asks the transport to store a “resolved” (more detailed) reference to the created image
 	// into the value this option points to.
 	// What “resolved” means is transport-specific.

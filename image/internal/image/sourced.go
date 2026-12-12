@@ -99,7 +99,7 @@ type SourcedImage struct {
 }
 
 // FromUnparsedImage returns a types.Image implementation for unparsed.
-// If unparsed represents a manifest list, .Manifest() still returns the manifest list,
+// If unparsed represents a manifest list, .ManifestWithDetails() still returns the manifest list,
 // but other methods transparently return data from an appropriate single image.
 //
 // The Image must not be used after the underlying ImageSource is Close()d.
@@ -110,21 +110,21 @@ func FromUnparsedImage(ctx context.Context, sys *types.SystemContext, unparsed *
 	// we want to be able to use unparsed.src.  We could make that an explicit interface, but, well,
 	// this is the only UnparsedImage implementation around, anyway.
 
-	// NOTE: It is essential for signature verification that all parsing done in this object happens on the same manifest which is returned by unparsed.Manifest().
-	manifestBlob, manifestMIMEType, err := unparsed.Manifest(ctx)
+	// NOTE: It is essential for signature verification that all parsing done in this object happens on the same manifest which is returned by unparsed.ManifestWithDetails().
+	md, err := unparsed.ManifestWithDetails(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	parsedManifest, err := manifestInstanceFromBlob(ctx, sys, unparsed.src, manifestBlob, manifestMIMEType)
+	parsedManifest, err := manifestInstanceFromBlob(ctx, sys, unparsed.src, md.Bytes, md.MIMEType)
 	if err != nil {
 		return nil, err
 	}
 
 	return &SourcedImage{
 		UnparsedImage:    unparsed,
-		ManifestBlob:     manifestBlob,
-		ManifestMIMEType: manifestMIMEType,
+		ManifestBlob:     md.Bytes,
+		ManifestMIMEType: md.MIMEType,
 		commonImage:      commonImage{genericManifest: parsedManifest},
 	}, nil
 }

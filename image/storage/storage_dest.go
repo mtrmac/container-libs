@@ -1449,7 +1449,7 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 	if s.manifest == nil {
 		return errors.New("Internal error: storageImageDestination.CommitWithOptions() called without PutManifest()")
 	}
-	toplevelManifest, _, err := options.UnparsedToplevel.Manifest(ctx)
+	toplevelManifest, err := options.UnparsedToplevel.ManifestWithDetails(ctx)
 	if err != nil {
 		return fmt.Errorf("retrieving top-level manifest: %w", err)
 	}
@@ -1463,7 +1463,7 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 				return err
 			}
 			if !matches {
-				matches, err = manifest.MatchesDigest(toplevelManifest, digested.Digest())
+				matches, err = manifest.MatchesDigest(toplevelManifest.Bytes, digested.Digest())
 				if err != nil {
 					return err
 				}
@@ -1522,8 +1522,8 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 	}
 	// Set up to save the options.UnparsedToplevel's manifest if it differs from
 	// the per-platform one, which is saved below.
-	if !bytes.Equal(toplevelManifest, s.manifest) {
-		manifestDigest, err := manifest.Digest(toplevelManifest)
+	if !bytes.Equal(toplevelManifest.Bytes, s.manifest) {
+		manifestDigest, err := manifest.Digest(toplevelManifest.Bytes)
 		if err != nil {
 			return fmt.Errorf("digesting top-level manifest: %w", err)
 		}
@@ -1533,7 +1533,7 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 		}
 		imgOptions.BigData = append(imgOptions.BigData, storage.ImageBigDataOption{
 			Key:    key,
-			Data:   toplevelManifest,
+			Data:   toplevelManifest.Bytes,
 			Digest: manifestDigest,
 		})
 	}

@@ -58,11 +58,11 @@ func (pr *prSignedBy) isSignatureAuthorAccepted(ctx context.Context, image priva
 			return nil
 		},
 		validateSignedDockerManifestDigest: func(digest digest.Digest) error {
-			m, _, err := image.Manifest(ctx)
+			md, err := image.ManifestWithDetails(ctx)
 			if err != nil {
 				return err
 			}
-			digestMatches, err := manifest.MatchesDigest(m, digest)
+			digestMatches, err := manifest.MatchesDigest(md.Bytes, digest)
 			if err != nil {
 				return err
 			}

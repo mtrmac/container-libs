@@ -374,11 +374,11 @@ func Image(ctx context.Context, policyContext *signature.PolicyContext, destRef,
 	} else if c.options.ImageListSelection == CopySystemImage {
 		// This is a manifest list, and we weren't asked to copy multiple images.
 		// Choose a single image that matches the current system to copy.
-		mfest, manifestType, err := c.unparsedToplevel.Manifest(ctx)
+		mfest, err := c.unparsedToplevel.ManifestWithDetails(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("reading manifest for %s: %w", transports.ImageName(srcRef), err)
 		}
-		manifestList, err := internalManifest.ListFromBlob(mfest, manifestType)
+		manifestList, err := internalManifest.ListFromBlob(mfest.Bytes, mfest.MIMEType)
 		if err != nil {
 			return nil, fmt.Errorf("parsing primary manifest as list for %s: %w", transports.ImageName(srcRef), err)
 		}

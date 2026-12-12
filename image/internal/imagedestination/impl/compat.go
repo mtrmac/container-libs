@@ -9,6 +9,7 @@ import (
 	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/signature"
+	"go.podman.io/image/v5/internal/unparsedimage"
 	"go.podman.io/image/v5/types"
 )
 
@@ -115,6 +116,6 @@ func (c *Compat) PutSignatures(ctx context.Context, signatures [][]byte, instanc
 // - Uploaded data MAY be removed or MAY remain around if Close() is called without Commit() (i.e. rollback is allowed but not guaranteed)
 func (c *Compat) Commit(ctx context.Context, unparsedToplevel types.UnparsedImage) error {
 	return c.dest.CommitWithOptions(ctx, private.CommitOptions{
-		UnparsedToplevel: unparsedToplevel,
+		UnparsedToplevel: unparsedimage.FromPublic(unparsedToplevel),
 	})
 }
