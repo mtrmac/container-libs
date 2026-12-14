@@ -587,11 +587,7 @@ func (d *dockerImageDestination) PutManifestWithOptions(ctx context.Context, man
 	if err != nil {
 		return "", err
 	}
-	manifestDigest, err := manifest.DigestWithAlgorithm(manifestBytes, digestAlgorithm)
-	if err != nil {
-		return "", err
-	}
-	err = d.uploadManifest(ctx, manifestBytes, manifestMIMEType, manifestDigest, tag)
+	manifestDigest, err := d.uploadManifest(ctx, manifestBytes, manifestMIMEType, digestAlgorithm, tag)
 	if err != nil {
 		if _, ok := errors.AsType[digestTagUnsupportedError](err); !ok {
 			return "", err
@@ -607,14 +603,11 @@ func (d *dockerImageDestination) PutManifestWithOptions(ctx context.Context, man
 		}); err2 != nil {
 			return "", fmt.Errorf("%w (uploading manifest: %w)", err2, err) //nolint:errorlint // "only one %w verb is permitted per format string", the errorf-multi option is set incorrectly.
 		}
-		md, err := manifest.DigestWithAlgorithm(manifestBytes, digest.Canonical)
+		md, err := d.uploadManifest(ctx, manifestBytes, manifestMIMEType, digest.Canonical, tag)
 		if err != nil {
 			return "", err
 		}
 		manifestDigest = md
-		if err := d.uploadManifest(ctx, manifestBytes, manifestMIMEType, manifestDigest, tag); err != nil {
-			return "", err
-		}
 	}
 	if !options.IsInstance {
 		// Record the digest of the main manifest, or the list if it's a list, so that we
@@ -625,13 +618,19 @@ func (d *dockerImageDestination) PutManifestWithOptions(ctx context.Context, man
 }
 
 // uploadManifest writes (manifestBytes, manifestMIMEType) to be referenceable using
-// - manifestDigest
+// - a digest using digestAlgorithm
 // - if tag != "", tag
+// and returns the corresponding manifest digest.
 // It may return a digestTagUnsupportedError; in that case the caller might want to retry using
 // a digest.Canonical digest.
 func (d *dockerImageDestination) uploadManifest(ctx context.Context, manifestBytes []byte, manifestMIMEType string,
-	manifestDigest digest.Digest, tag string,
-) error {
+	digestAlgorithm digest.Algorithm, tag string,
+) (digest.Digest, error) {
+	manifestDigest, err := manifest.DigestWithAlgorithm(manifestBytes, digestAlgorithm)
+	if err != nil {
+		return "", err
+	}
+
 	var tagOrDigest, expectedOCITag string
 	query := url.Values{}
 	switch {
@@ -656,7 +655,7 @@ func (d *dockerImageDestination) uploadManifest(ctx context.Context, manifestByt
 	}
 	res, err := d.c.makeRequest(ctx, http.MethodPut, u.String(), headers, bytes.NewReader(manifestBytes), v2Auth, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer res.Body.Close()
 	if !successStatus(res.StatusCode) {
@@ -669,7 +668,7 @@ func (d *dockerImageDestination) uploadManifest(ctx context.Context, manifestByt
 		if isManifestInvalidError(rawErr) {
 			err = types.ManifestTypeRejectedError{Err: err}
 		}
-		return err
+		return "", err
 	}
 	// A HTTP server may not be a registry at all, and just return 200 OK to everything
 	// (in particular that can fairly easily happen after tearing down a website and
@@ -692,13 +691,13 @@ func (d *dockerImageDestination) uploadManifest(ctx context.Context, manifestByt
 			}
 		}
 		if !found {
-			return digestTagUnsupportedError{
+			return "", digestTagUnsupportedError{
 				digest: manifestDigest,
 				tag:    expectedOCITag,
 			}
 		}
 	}
-	return nil
+	return manifestDigest, nil
 }
 
 type digestTagUnsupportedError struct {
@@ -978,19 +977,18 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 	if err != nil {
 		return err
 	}
-	attachmentManifestDigest, err := manifest.DigestWithAlgorithm(manifestBlob, manifestDigest.Algorithm())
-	if err != nil {
-		return err
-	}
 	attachmentTag, err := sigstoreAttachmentTag(manifestDigest)
 	if err != nil {
 		return err
 	}
 	logrus.Debugf("Uploading sigstore attachment manifest")
-	// We don’t check for digestTagUnsupportedError: manifestDigest came from a successful upload,
+	// We don’t check for digestTagUnsupportedError: manifestDigest.Algorithm() came from a successful upload,
 	// so attachmentManifestDigest should be equally supported.
-	return d.uploadManifest(ctx, manifestBlob, imgspecv1.MediaTypeImageManifest,
-		attachmentManifestDigest, attachmentTag)
+	if _, err := d.uploadManifest(ctx, manifestBlob, imgspecv1.MediaTypeImageManifest,
+		manifestDigest.Algorithm(), attachmentTag); err != nil {
+		return err
+	}
+	return nil
 }
 
 func layerMatchesSigstoreSignature(layer imgspecv1.Descriptor, mimeType string,
