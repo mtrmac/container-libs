@@ -145,6 +145,7 @@ func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream 
 	// failure.
 	// So, we ~must provide users the sha256-only option in registries.d so that pushes of non-SHA-256 images
 	// can automatically trigger a digest conversion, without having to configure every push individually.
+	// FIXME: Propose a distribution-spec change to confirm that the digest was applied?
 	var mustUseCanonicalReason string
 	if d.sha256Only {
 		mustUseCanonicalReason = "registry is configured as sha256-only in registries.d"
@@ -571,6 +572,7 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 // If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
 // but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
 func (d *dockerImageDestination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
+	// FIXME: if d.ref is a digested reference, the digest is completely ignored now!
 	var tag string
 	if options.IsInstance {
 		// If options.IsInstance, upload to a digest, because d.ref,

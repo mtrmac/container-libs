@@ -1313,6 +1313,7 @@ func sigstoreAttachmentTag(d digest.Digest) (string, error) {
 	// (e.g. sha512 digests don’t fit).
 	// This truncation schema is defined in https://github.com/opencontainers/distribution-spec/blob/main/spec.md#referrers-tag-schema ,
 	// assume it will be used for the sigstore tag convention as well.
+	// FIXME: Actually propose that upstream.
 	const maxAlgoLength = 32
 	const maxEncodedLength = 64
 

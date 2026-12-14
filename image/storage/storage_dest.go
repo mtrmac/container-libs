@@ -1013,7 +1013,8 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 
 		// Use tryReusingBlobAsPending, not the top-level TryReusingBlobWithOptions, to prevent recursion via queueOrCommit.
 		has, _, err := s.tryReusingBlobAsPending(info.digest, size, &private.TryReusingBlobOptions{
-			Cache:                    none.NoCache,
+			Cache: none.NoCache,
+			// FIXME: Digests should be set — the code does not consume it yet.
 			CanSubstitute:            false,
 			CannotChangeDigestReason: "",
 		})
