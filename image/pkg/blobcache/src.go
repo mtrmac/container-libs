@@ -89,7 +89,7 @@ func (s *blobCacheSource) GetManifestWithDetails(ctx context.Context, instanceDi
 			return private.ManifestDetails{
 				Bytes:        manifestBytes,
 				MIMEType:     "",
-				SourceDigest: "",
+				SourceDigest: *instanceDigest,
 			}, nil
 		}
 		if !os.IsNotExist(err) {

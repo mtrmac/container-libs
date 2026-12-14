@@ -83,11 +83,14 @@ func (s *dirImageSource) GetManifestWithDetails(ctx context.Context, instanceDig
 	if err != nil {
 		return private.ManifestDetails{}, err
 	}
-	return private.ManifestDetails{
-		Bytes:        m,
-		MIMEType:     "",
-		SourceDigest: "",
-	}, nil
+	res := private.ManifestDetails{
+		Bytes:    m,
+		MIMEType: "",
+	}
+	if instanceDigest != nil {
+		res.SourceDigest = *instanceDigest
+	}
+	return res, nil
 }
 
 // GetBlob returns a stream for the specified blob, and the blob’s size (or -1 if unknown).

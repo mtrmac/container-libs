@@ -182,7 +182,7 @@ func (s *ociImageSource) GetManifestWithDetails(ctx context.Context, instanceDig
 	return private.ManifestDetails{
 		Bytes:        m,
 		MIMEType:     mimeType,
-		SourceDigest: "",
+		SourceDigest: dig,
 	}, nil
 }
 

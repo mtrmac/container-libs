@@ -1343,7 +1343,7 @@ func (u *uncommittedImageSource) GetManifestWithDetails(ctx context.Context, ins
 	return private.ManifestDetails{
 		Bytes:        u.d.manifest,
 		MIMEType:     u.d.manifestMIMEType,
-		SourceDigest: "",
+		SourceDigest: u.d.manifestDigest,
 	}, nil
 }
 

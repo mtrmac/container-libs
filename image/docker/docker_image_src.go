@@ -51,7 +51,8 @@ type dockerImageSource struct {
 	physicalRef dockerReference // The actual reference we are accessing (possibly a mirror). This must satisfy !isUnknownDigest
 	c           *dockerClient
 	// State
-	cachedManifest *private.ManifestDetails // nil if not loaded yet.
+	// nil if not loaded yet. If set, SourceDigest is always populated, and matches Bytes.
+	cachedManifest *private.ManifestDetails
 
 	// Mirror fallback: when a blob fetch fails with a fallback-worthy error,
 	// try remaining pull sources before giving up. Protected by mirrorMu.
@@ -295,6 +296,7 @@ func (s *dockerImageSource) GetManifestWithDetails(ctx context.Context, instance
 		if err != nil {
 			return private.ManifestDetails{}, err
 		}
+		md.SourceDigest = *instanceDigest // We know for sure this one works, even if the server did not set the header.
 		return md, nil
 	}
 	err := s.ensureManifestIsLoaded(ctx)
@@ -306,6 +308,8 @@ func (s *dockerImageSource) GetManifestWithDetails(ctx context.Context, instance
 
 // fetchManifest fetches a manifest for tagOrDigest.
 // The caller is responsible for ensuring tagOrDigest uses the expected format.
+// ManifestDetails.SourceDigest is read from the Docker-Content-Digest header,
+// and unset if that header is missing.
 func (s *dockerImageSource) fetchManifest(ctx context.Context, tagOrDigest string) (private.ManifestDetails, error) {
 	return s.c.fetchManifest(ctx, s.physicalRef, tagOrDigest)
 }
@@ -322,14 +326,52 @@ func (s *dockerImageSource) ensureManifestIsLoaded(ctx context.Context) error {
 		return nil
 	}
 
-	reference, err := s.physicalRef.tagOrDigest()
+	tagOrDigest, err := s.physicalRef.tagOrDigest()
+	if err != nil {
+		return err
+	}
+	md, err := s.fetchManifest(ctx, tagOrDigest)
 	if err != nil {
 		return err
 	}
 
-	md, err := s.fetchManifest(ctx, reference)
-	if err != nil {
-		return err
+	// In general, transports are not required to validate that md.SourceDigest matches
+	// md.Bytes, but we need a correct value for signature access. So, here we ensure
+	// the digest set in cachedManfiest is correct.
+	if ref, ok := s.physicalRef.ref.(reference.Canonical); ok {
+		// We know what digest we want, so we don’t need to worry about Docker-Content-Digest
+		// availability/validity.
+		md.SourceDigest = ref.Digest()
+		matches, err := manifest.MatchesDigest(md.Bytes, md.SourceDigest)
+		if err != nil {
+			return fmt.Errorf("computing manifest digest: %w", err)
+		}
+		if !matches {
+			return fmt.Errorf("manifest does not match the expected digest %q", md.SourceDigest)
+		}
+	} else if md.SourceDigest != "" {
+		// In addition to the general reason above:
+		// https://github.com/opencontainers/distribution-spec/blob/97274622c11112caa21efb8c52acca3c6b8fa7f1/spec.md?plain=1#L176:
+		// > Most clients MAY ignore the value, but if it is used,
+		// > the client MUST verify the value matches the returned manifest.
+		matches, err := manifest.MatchesDigest(md.Bytes, md.SourceDigest)
+		if err != nil {
+			return fmt.Errorf("computing manifest digest: %w", err)
+		}
+		if !matches {
+			return fmt.Errorf("manifest does not match the Docker-Content-Digest header %q", md.SourceDigest)
+		}
+	} else {
+		// https://github.com/opencontainers/distribution-spec/blob/97274622c11112caa21efb8c52acca3c6b8fa7f1/spec.md?plain=1#L207-L212
+		// says the Docker-Content-Digest header is mandatory for HEAD, and if missing,
+		// > the clients can reasonably assume the digest algorithm used is sha256.
+		//
+		// We used GET, not HEAD, but at least until we see otherwise, assume the same holds for GET.
+		sourceDigest, err := manifest.DigestWithAlgorithm(md.Bytes, digest.Canonical)
+		if err != nil {
+			return fmt.Errorf("computing manifest digest: %w", err)
+		}
+		md.SourceDigest = sourceDigest
 	}
 	s.cachedManifest = &md
 	return nil
@@ -814,7 +856,7 @@ func (s *dockerImageSource) manifestDigest(ctx context.Context, instanceDigest *
 	if err := s.ensureManifestIsLoaded(ctx); err != nil {
 		return "", err
 	}
-	return manifest.Digest(s.cachedManifest.Bytes)
+	return s.cachedManifest.SourceDigest, nil
 }
 
 // appendSignaturesFromLookaside implements GetSignaturesWithFormat() from the lookaside location configured in s.c.signatureBase,

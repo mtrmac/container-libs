@@ -256,7 +256,7 @@ func (s *storageImageSource) GetManifestWithDetails(ctx context.Context, instanc
 		return private.ManifestDetails{
 			Bytes:        blob,
 			MIMEType:     "",
-			SourceDigest: "",
+			SourceDigest: *instanceDigest,
 		}, nil
 	}
 	if s.cachedManifest == nil {
@@ -264,7 +264,8 @@ func (s *storageImageSource) GetManifestWithDetails(ctx context.Context, instanc
 		// Prefer the manifest corresponding to the user-specified digest, if available.
 		if s.imageRef.named != nil {
 			if digested, ok := s.imageRef.named.(reference.Digested); ok {
-				key, err := manifestBigDataKey(digested.Digest())
+				sourceDigest := digested.Digest()
+				key, err := manifestBigDataKey(sourceDigest)
 				if err != nil {
 					return private.ManifestDetails{}, err
 				}
@@ -276,7 +277,7 @@ func (s *storageImageSource) GetManifestWithDetails(ctx context.Context, instanc
 					s.cachedManifest = &private.ManifestDetails{
 						Bytes:        blob,
 						MIMEType:     "",
-						SourceDigest: "",
+						SourceDigest: sourceDigest,
 					}
 				}
 			}
@@ -288,10 +289,14 @@ func (s *storageImageSource) GetManifestWithDetails(ctx context.Context, instanc
 			if err != nil {
 				return private.ManifestDetails{}, err
 			}
+			sourceDigest, err := s.imageRef.transport.store.ImageBigDataDigest(s.image.ID, storage.ImageDigestBigDataKey)
+			if err != nil {
+				return private.ManifestDetails{}, err
+			}
 			s.cachedManifest = &private.ManifestDetails{
 				Bytes:        cachedBlob,
 				MIMEType:     "",
-				SourceDigest: "",
+				SourceDigest: sourceDigest,
 			}
 		}
 	}

@@ -1074,11 +1074,19 @@ func (c *dockerClient) fetchManifest(ctx context.Context, ref dockerReference, t
 	if err != nil {
 		return private.ManifestDetails{}, fmt.Errorf("reading manifest body %s in %s: %w", tagOrDigest, ref.ref.Name(), err)
 	}
-	return private.ManifestDetails{
+	res := private.ManifestDetails{
 		Bytes:        manblob,
 		MIMEType:     simplifyContentType(resp.Header.Get("Content-Type")),
 		SourceDigest: "",
-	}, nil
+	}
+	if digestHdr := resp.Header.Get("Docker-Content-Digest"); digestHdr != "" {
+		sourceDigest, err := digest.Parse(digestHdr)
+		if err != nil {
+			return private.ManifestDetails{}, fmt.Errorf("invalid Docker-Content-Digest header %q: %w", digestHdr, err)
+		}
+		res.SourceDigest = sourceDigest
+	}
+	return res, nil
 }
 
 // getExternalBlob returns the reader of the first available blob URL from urls, which must not be empty.
