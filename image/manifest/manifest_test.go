@@ -85,16 +85,14 @@ func TestMatchesDigest(t *testing.T) {
 	}{
 		// Success
 		{"v2s2.manifest.json", TestDockerV2S2ManifestDigest, true},
+		{"v2s2.manifest.json", "sha512:50763a72163eef344fc0b58ec5a2676ceeddfa46b547475013778f3de5c0c1a75e18c947db36483e4622c1d46a908aa26649e6b0ac22514b8100889f74ed2b8c", true},
 		{"v2s1.manifest.json", TestDockerV2S1ManifestDigest, true},
+		{"v2s1.manifest.json", "sha512:987d6df9aca32adc296bd0698cc7407f12605b4d5e8f0de2ca5d0c43f22d894082e96fb0a02c0f659db3bb8314912dd0a1fcb5cb421c04cd5cb468ad3829d9f7", true},
 		// No match (switched s1/s2)
 		{"v2s2.manifest.json", TestDockerV2S1ManifestDigest, false},
+		{"v2s2.manifest.json", "sha512:987d6df9aca32adc296bd0698cc7407f12605b4d5e8f0de2ca5d0c43f22d894082e96fb0a02c0f659db3bb8314912dd0a1fcb5cb421c04cd5cb468ad3829d9f7", false},
 		{"v2s1.manifest.json", TestDockerV2S2ManifestDigest, false},
-		// Unrecognized algorithm
-		{"v2s2.manifest.json", digest.Digest("md5:2872f31c5c1f62a694fbd20c1e85257c"), false},
-		// Mangled format
-		{"v2s2.manifest.json", digest.Digest(TestDockerV2S2ManifestDigest.String() + "abc"), false},
-		{"v2s2.manifest.json", digest.Digest(TestDockerV2S2ManifestDigest.String()[:20]), false},
-		{"v2s2.manifest.json", digest.Digest(""), false},
+		{"v2s1.manifest.json", "sha512:50763a72163eef344fc0b58ec5a2676ceeddfa46b547475013778f3de5c0c1a75e18c947db36483e4622c1d46a908aa26649e6b0ac22514b8100889f74ed2b8c", false},
 	}
 	for _, c := range cases {
 		manifest, err := os.ReadFile(filepath.Join("fixtures", c.path))
@@ -102,6 +100,24 @@ func TestMatchesDigest(t *testing.T) {
 		res, err := MatchesDigest(manifest, c.expectedDigest)
 		require.NoError(t, err)
 		assert.Equal(t, c.result, res)
+	}
+
+	for _, c := range []struct {
+		path           string
+		expectedDigest digest.Digest
+	}{
+		// Unrecognized algorithm
+		{"v2s2.manifest.json", digest.Digest("md5:2872f31c5c1f62a694fbd20c1e85257c")},
+		// Mangled format
+		{"v2s2.manifest.json", digest.Digest(TestDockerV2S2ManifestDigest.String() + "abc")},
+		{"v2s2.manifest.json", digest.Digest(TestDockerV2S2ManifestDigest.String()[:20])},
+		{"v2s2.manifest.json", digest.Digest("")},
+	} {
+		manifest, err := os.ReadFile(filepath.Join("fixtures", c.path))
+		require.NoError(t, err)
+		res, err := MatchesDigest(manifest, c.expectedDigest)
+		assert.Error(t, err)
+		assert.False(t, res)
 	}
 
 	manifest, err := os.ReadFile("fixtures/v2s1-invalid-signatures.manifest.json")

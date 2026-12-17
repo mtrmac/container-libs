@@ -26,6 +26,7 @@ import (
 	"go.podman.io/image/v5/docker/reference"
 	"go.podman.io/image/v5/internal/iolimits"
 	"go.podman.io/image/v5/internal/multierr"
+	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/set"
 	"go.podman.io/image/v5/internal/useragent"
 	"go.podman.io/image/v5/manifest"
@@ -1052,26 +1053,40 @@ func (c *dockerClient) detectProperties(ctx context.Context) error {
 
 // fetchManifest fetches a manifest for (the repo of ref) + tagOrDigest.
 // The caller is responsible for ensuring tagOrDigest uses the expected format.
-func (c *dockerClient) fetchManifest(ctx context.Context, ref dockerReference, tagOrDigest string) ([]byte, string, error) {
+// ManifestDetails.SourceDigest is read from the Docker-Content-Digest header,
+// and unset if that header is missing.
+func (c *dockerClient) fetchManifest(ctx context.Context, ref dockerReference, tagOrDigest string) (private.ManifestDetails, error) {
 	path := fmt.Sprintf(manifestPath, reference.Path(ref.ref), tagOrDigest)
 	headers := map[string][]string{
 		"Accept": manifest.DefaultRequestedManifestMIMETypes,
 	}
-	res, err := c.makeRequest(ctx, http.MethodGet, path, headers, nil, v2Auth, nil)
+	resp, err := c.makeRequest(ctx, http.MethodGet, path, headers, nil, v2Auth, nil)
 	if err != nil {
-		return nil, "", fmt.Errorf("fetching manifest %s in %s: %w", tagOrDigest, ref.ref.Name(), err)
+		return private.ManifestDetails{}, fmt.Errorf("fetching manifest %s in %s: %w", tagOrDigest, ref.ref.Name(), err)
 	}
-	logrus.Debugf("Content-Type from manifest GET is %q", res.Header.Get("Content-Type"))
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("reading manifest %s in %s: %w", tagOrDigest, ref.ref.Name(), registryHTTPResponseToError(res))
+	logrus.Debugf("Content-Type from manifest GET is %q", resp.Header.Get("Content-Type"))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return private.ManifestDetails{}, fmt.Errorf("reading manifest %s in %s: %w", tagOrDigest, ref.ref.Name(), registryHTTPResponseToError(resp))
 	}
 
-	manblob, err := iolimits.ReadAtMost(res.Body, iolimits.MaxManifestBodySize)
+	manblob, err := iolimits.ReadAtMost(resp.Body, iolimits.MaxManifestBodySize)
 	if err != nil {
-		return nil, "", fmt.Errorf("reading manifest body %s in %s: %w", tagOrDigest, ref.ref.Name(), err)
+		return private.ManifestDetails{}, fmt.Errorf("reading manifest body %s in %s: %w", tagOrDigest, ref.ref.Name(), err)
 	}
-	return manblob, simplifyContentType(res.Header.Get("Content-Type")), nil
+	res := private.ManifestDetails{
+		Bytes:        manblob,
+		MIMEType:     simplifyContentType(resp.Header.Get("Content-Type")),
+		SourceDigest: "",
+	}
+	if digestHdr := resp.Header.Get("Docker-Content-Digest"); digestHdr != "" {
+		sourceDigest, err := digest.Parse(digestHdr)
+		if err != nil {
+			return private.ManifestDetails{}, fmt.Errorf("invalid Docker-Content-Digest header %q: %w", digestHdr, err)
+		}
+		res.SourceDigest = sourceDigest
+	}
+	return res, nil
 }
 
 // getExternalBlob returns the reader of the first available blob URL from urls, which must not be empty.
@@ -1240,7 +1255,7 @@ func (c *dockerClient) getSigstoreAttachmentManifest(ctx context.Context, ref do
 		return nil, err
 	}
 	logrus.Debugf("Looking for sigstore attachments in %s", sigstoreRef.String())
-	manifestBlob, mimeType, err := c.fetchManifest(ctx, ref, tag)
+	md, err := c.fetchManifest(ctx, ref, tag)
 	if err != nil {
 		// FIXME: Are we going to need better heuristics??
 		// This alone is probably a good enough reason for sigstore to be opt-in only,
@@ -1252,12 +1267,12 @@ func (c *dockerClient) getSigstoreAttachmentManifest(ctx context.Context, ref do
 		logrus.Debugf("Fetching sigstore attachment manifest failed: %v", err)
 		return nil, err
 	}
-	if mimeType != imgspecv1.MediaTypeImageManifest {
+	if md.MIMEType != imgspecv1.MediaTypeImageManifest {
 		// FIXME: Try anyway??
 		return nil, fmt.Errorf("unexpected MIME type for sigstore attachment manifest %s: %q",
-			sigstoreRef.String(), mimeType)
+			sigstoreRef.String(), md.MIMEType)
 	}
-	res, err := manifest.OCI1FromManifest(manifestBlob)
+	res, err := manifest.OCI1FromManifest(md.Bytes)
 	if err != nil {
 		return nil, fmt.Errorf("parsing manifest %s: %w", sigstoreRef.String(), err)
 	}
@@ -1294,10 +1309,26 @@ func (c *dockerClient) getExtensionsSignatures(ctx context.Context, ref dockerRe
 
 // sigstoreAttachmentTag returns a sigstore attachment tag for the specified digest.
 func sigstoreAttachmentTag(d digest.Digest) (string, error) {
+	// The tag length has a limit of 128 characters, which may be too little
+	// (e.g. sha512 digests don’t fit).
+	// This truncation schema is defined in https://github.com/opencontainers/distribution-spec/blob/main/spec.md#referrers-tag-schema ,
+	// assume it will be used for the sigstore tag convention as well.
+	// FIXME: Actually propose that upstream.
+	const maxAlgoLength = 32
+	const maxEncodedLength = 64
+
 	if err := d.Validate(); err != nil { // Make sure d.String() doesn’t contain any unexpected characters
 		return "", err
 	}
-	return strings.Replace(d.String(), ":", "-", 1) + ".sig", nil
+	algo := d.Algorithm().String()
+	if len(algo) > maxAlgoLength {
+		algo = algo[:maxAlgoLength]
+	}
+	encoded := d.Encoded()
+	if len(encoded) > maxEncodedLength {
+		encoded = encoded[:maxEncodedLength]
+	}
+	return algo + "-" + encoded + ".sig", nil
 }
 
 // Close removes resources associated with an initialized dockerClient, if any.

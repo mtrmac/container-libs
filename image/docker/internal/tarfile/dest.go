@@ -85,7 +85,11 @@ func (d *Destination) AddRepoTags(tags []reference.NamedTagged) {
 // to any other readers for download using the supplied digest.
 // If stream.Read() at any time, ESPECIALLY at end of input, returns an error, PutBlobWithOptions MUST 1) fail, and 2) delete any data stored so far.
 func (d *Destination) PutBlobWithOptions(ctx context.Context, stream io.Reader, inputInfo types.BlobInfo, options private.PutBlobOptions) (private.UploadedBlob, error) {
-	if _, err := options.Digests.Choose(digests.Situation{Preexisting: digest.Canonical.FromBytes(nil), CannotChangeAlgorithmReason: "transport does not implement PutBlobWithOptions.Digests yet"}); err != nil {
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 inputInfo.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		MustUseCanonicalReason:      "transport does not implement PutBlobWithOptions.Digests yet",
+	}); err != nil {
 		return private.UploadedBlob{}, err
 	}
 
@@ -93,7 +97,7 @@ func (d *Destination) PutBlobWithOptions(ctx context.Context, stream io.Reader, 
 	// When the layer is decompressed, we also have to generate the digest on uncompressed data.
 	if inputInfo.Size == -1 || inputInfo.Digest == "" {
 		logrus.Debugf("docker tarfile: input with unknown size, streaming to disk first ...")
-		streamCopy, cleanup, err := streamdigest.ComputeBlobInfo(d.sysCtx, stream, &inputInfo)
+		streamCopy, cleanup, err := streamdigest.ComputeBlobInfo(d.sysCtx, stream, &inputInfo, digest.Canonical)
 		if err != nil {
 			return private.UploadedBlob{}, err
 		}
@@ -148,7 +152,7 @@ func (d *Destination) PutBlobWithOptions(ctx context.Context, stream io.Reader, 
 // If the blob has been successfully reused, returns (true, info, nil).
 // If the transport can not reuse the requested blob, TryReusingBlob returns (false, {}, nil); it returns a non-nil error only on an unexpected failure.
 func (d *Destination) TryReusingBlobWithOptions(ctx context.Context, info types.BlobInfo, options private.TryReusingBlobOptions) (bool, private.ReusedBlob, error) {
-	if !impl.OriginalCandidateMatchesTryReusingBlobOptions(options) {
+	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(info, options) != "" {
 		return false, private.ReusedBlob{}, nil
 	}
 	if err := d.archive.lock(); err != nil {
@@ -159,36 +163,49 @@ func (d *Destination) TryReusingBlobWithOptions(ctx context.Context, info types.
 	return d.archive.tryReusingBlobLocked(info)
 }
 
-// PutManifest writes manifest to the destination.
-// The instanceDigest value is expected to always be nil, because this transport does not support manifest lists, so
-// there can be no secondary manifests.
-// FIXME? This should also receive a MIME type if known, to differentiate between schema versions.
-// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize the schema),
-// but may accept a different manifest type, the returned error must be an ManifestTypeRejectedError.
-func (d *Destination) PutManifest(ctx context.Context, m []byte, instanceDigest *digest.Digest) error {
-	if instanceDigest != nil {
-		return errors.New(`Manifest lists are not supported for docker tar files`)
+// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+// and returns a digest that can be used to refer to the manifest: this must be set
+// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+// are meaningless in the transport.
+//
+// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+func (d *Destination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
+	// We ignore options.Digests because the non-legacy metadata is path-based and manifest
+	// digests are not involved, in particular no digest collisions are possible.
+	// OTOH the legacy metadata uses layer IDs which are currently generated using digest.Canonical;
+	// that needs to be fixed to use random values, but it should not be dependent
+	// on options.Digests either.
+
+	if options.IsInstance {
+		return "", errors.New(`Manifest lists are not supported for docker tar files`)
 	}
 	// We do not bother with types.ManifestTypeRejectedError; our .SupportedManifestMIMETypes() above is already providing only one alternative,
 	// so the caller trying a different manifest kind would be pointless.
+	if manifestMIMEType != manifest.DockerV2Schema2MediaType {
+		return "", errors.New("unsupported manifest type, need a Docker schema 2 manifest")
+	}
 	var man manifest.Schema2
-	if err := json.Unmarshal(m, &man); err != nil {
-		return fmt.Errorf("parsing manifest: %w", err)
+	if err := json.Unmarshal(manifestBytes, &man); err != nil {
+		return "", fmt.Errorf("parsing manifest: %w", err)
 	}
 	if man.SchemaVersion != 2 || man.MediaType != manifest.DockerV2Schema2MediaType {
-		return errors.New("Unsupported manifest type, need a Docker schema 2 manifest")
+		return "", errors.New("Unsupported manifest type, need a Docker schema 2 manifest")
 	}
 
 	if err := d.archive.lock(); err != nil {
-		return err
+		return "", err
 	}
 	defer d.archive.unlock()
 
 	if err := d.archive.writeLegacyMetadataLocked(man.LayersDescriptors, d.config, d.repoTags); err != nil {
-		return err
+		return "", err
 	}
 
-	return d.archive.ensureManifestItemLocked(man.LayersDescriptors, man.ConfigDescriptor.Digest, d.repoTags)
+	if err := d.archive.ensureManifestItemLocked(man.LayersDescriptors, man.ConfigDescriptor.Digest, d.repoTags); err != nil {
+		return "", err
+	}
+	return "", nil
 }
 
 // CommitWithOptions marks the process of storing the image as successful and asks for the image to be persisted.

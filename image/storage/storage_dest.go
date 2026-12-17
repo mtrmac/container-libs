@@ -232,7 +232,11 @@ func (s *storageImageDestination) NoteOriginalOCIConfig(ociConfig *imgspecv1.Ima
 // to any other readers for download using the supplied digest.
 // If stream.Read() at any time, ESPECIALLY at end of input, returns an error, PutBlob MUST 1) fail, and 2) delete any data stored so far.
 func (s *storageImageDestination) PutBlobWithOptions(ctx context.Context, stream io.Reader, blobinfo types.BlobInfo, options private.PutBlobOptions) (private.UploadedBlob, error) {
-	if _, err := options.Digests.Choose(digests.Situation{Preexisting: digest.Canonical.FromBytes(nil), CannotChangeAlgorithmReason: "transport does not implement PutBlobWithOptions.Digests yet"}); err != nil {
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 blobinfo.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		MustUseCanonicalReason:      "transport does not implement PutBlobWithOptions.Digests yet",
+	}); err != nil {
 		return private.UploadedBlob{}, err
 	}
 
@@ -522,7 +526,14 @@ func (s *storageImageDestination) PutBlobPartial(ctx context.Context, chunkAcces
 // If the blob has been successfully reused, returns (true, info, nil).
 // If the transport can not reuse the requested blob, TryReusingBlob returns (false, {}, nil); it returns a non-nil error only on an unexpected failure.
 func (s *storageImageDestination) TryReusingBlobWithOptions(ctx context.Context, blobinfo types.BlobInfo, options private.TryReusingBlobOptions) (bool, private.ReusedBlob, error) {
-	if !impl.OriginalCandidateMatchesTryReusingBlobOptions(options) {
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 blobinfo.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		MustUseCanonicalReason:      "transport does not implement TryReusingBlobWithOptions.Digests yet",
+	}); err != nil {
+		return false, private.ReusedBlob{}, err
+	}
+	if impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(blobinfo, options) != "" {
 		return false, private.ReusedBlob{}, nil
 	}
 	reused, info, err := s.tryReusingBlobAsPending(blobinfo.Digest, blobinfo.Size, &options)
@@ -1002,8 +1013,10 @@ func (s *storageImageDestination) commitLayer(index int, info addedLayerInfo, si
 
 		// Use tryReusingBlobAsPending, not the top-level TryReusingBlobWithOptions, to prevent recursion via queueOrCommit.
 		has, _, err := s.tryReusingBlobAsPending(info.digest, size, &private.TryReusingBlobOptions{
-			Cache:         none.NoCache,
-			CanSubstitute: false,
+			Cache: none.NoCache,
+			// FIXME: Digests should be set — the code does not consume it yet.
+			CanSubstitute:            false,
+			CannotChangeDigestReason: "",
 		})
 		if err != nil {
 			return false, fmt.Errorf("checking for a layer based on blob %q: %w", info.digest.String(), err)
@@ -1327,8 +1340,12 @@ func (u *uncommittedImageSource) Close() error {
 	return nil
 }
 
-func (u *uncommittedImageSource) GetManifest(ctx context.Context, instanceDigest *digest.Digest) ([]byte, string, error) {
-	return u.d.manifest, u.d.manifestMIMEType, nil
+func (u *uncommittedImageSource) GetManifestWithDetails(ctx context.Context, instanceDigest *digest.Digest) (private.ManifestDetails, error) {
+	return private.ManifestDetails{
+		Bytes:        u.d.manifest,
+		MIMEType:     u.d.manifestMIMEType,
+		SourceDigest: u.d.manifestDigest,
+	}, nil
 }
 
 func (u *uncommittedImageSource) GetBlob(ctx context.Context, info types.BlobInfo, cache types.BlobInfoCache) (io.ReadCloser, int64, error) {
@@ -1343,8 +1360,8 @@ func (u *uncommittedImageSource) GetBlob(ctx context.Context, info types.BlobInf
 // if the value is not yet available (but it can be available after s.manifests is set).
 // This should only happen for external callers of the transport, not for c/image/copy.
 //
-// Callers of untrustedLayerDiffID before PutManifest must handle this error specially;
-// callers after PutManifest can use the default, reporting an internal error.
+// Callers of untrustedLayerDiffID before PutManifestWithOptions must handle this error specially;
+// callers after PutManifestWithOptions can use the default, reporting an internal error.
 var errUntrustedLayerDiffIDNotYetAvailable = errors.New("internal error: untrustedLayerDiffID has no value available and fallback was not implemented")
 
 // untrustedLayerDiffIDUnknownError is returned by untrustedLayerDiffID
@@ -1366,7 +1383,7 @@ func (s *storageImageDestination) untrustedLayerDiffID(layerIndex int) (digest.D
 	// At this point, we are either inside the multi-threaded scope of HasThreadSafePutBlob,
 	// nothing is writing to s.manifest yet, and s.untrustedDiffIDValues might have been set
 	// by NoteOriginalOCIConfig and are not being updated any more;
-	// or PutManifest has been called and s.manifest != nil.
+	// or PutManifestWithOptions has been called and s.manifest != nil.
 	// Either way this function does not need the protection of s.lock.
 
 	if s.untrustedDiffIDValues == nil {
@@ -1431,9 +1448,9 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 	// This function is outside of the scope of HasThreadSafePutBlob, so we don’t need to hold s.lock.
 
 	if s.manifest == nil {
-		return errors.New("Internal error: storageImageDestination.CommitWithOptions() called without PutManifest()")
+		return errors.New("Internal error: storageImageDestination.CommitWithOptions() called without PutManifestWithOptions()")
 	}
-	toplevelManifest, _, err := options.UnparsedToplevel.Manifest(ctx)
+	toplevelManifest, err := options.UnparsedToplevel.ManifestWithDetails(ctx)
 	if err != nil {
 		return fmt.Errorf("retrieving top-level manifest: %w", err)
 	}
@@ -1447,7 +1464,7 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 				return err
 			}
 			if !matches {
-				matches, err = manifest.MatchesDigest(toplevelManifest, digested.Digest())
+				matches, err = manifest.MatchesDigest(toplevelManifest.Bytes, digested.Digest())
 				if err != nil {
 					return err
 				}
@@ -1506,8 +1523,8 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 	}
 	// Set up to save the options.UnparsedToplevel's manifest if it differs from
 	// the per-platform one, which is saved below.
-	if !bytes.Equal(toplevelManifest, s.manifest) {
-		manifestDigest, err := manifest.Digest(toplevelManifest)
+	if !bytes.Equal(toplevelManifest.Bytes, s.manifest) {
+		manifestDigest, err := manifest.Digest(toplevelManifest.Bytes)
 		if err != nil {
 			return fmt.Errorf("digesting top-level manifest: %w", err)
 		}
@@ -1517,7 +1534,7 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 		}
 		imgOptions.BigData = append(imgOptions.BigData, storage.ImageBigDataOption{
 			Key:    key,
-			Data:   toplevelManifest,
+			Data:   toplevelManifest.Bytes,
 			Digest: manifestDigest,
 		})
 	}
@@ -1654,25 +1671,36 @@ func (s *storageImageDestination) CommitWithOptions(ctx context.Context, options
 	return nil
 }
 
-// PutManifest writes the manifest to the destination.
-func (s *storageImageDestination) PutManifest(ctx context.Context, manifestBlob []byte, instanceDigest *digest.Digest) error {
-	digest, err := manifest.Digest(manifestBlob)
+// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+// and returns a digest that can be used to refer to the manifest: this must be set
+// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+// are meaningless in the transport.
+//
+// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+func (s *storageImageDestination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
+	returnedDigest, _, err := impl.PutManifestCompatPreamble(manifestBytes, options, digest.Canonical)
 	if err != nil {
-		return err
+		return "", err
 	}
-	s.manifest = bytes.Clone(manifestBlob)
-	if s.manifest == nil { // Make sure PutManifest can never succeed with s.manifest == nil
+
+	digest, err := manifest.Digest(manifestBytes)
+	if err != nil {
+		return "", err
+	}
+	s.manifest = bytes.Clone(manifestBytes)
+	if s.manifest == nil { // Make sure PutManifestWithOptions can never succeed with s.manifest == nil
 		s.manifest = []byte{}
 	}
-	s.manifestMIMEType = manifest.GuessMIMEType(s.manifest)
+	s.manifestMIMEType = manifestMIMEType
 	s.manifestDigest = digest
-	return nil
+	return returnedDigest, nil
 }
 
 // PutSignaturesWithFormat writes a set of signatures to the destination.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to write or overwrite the signatures for
 // (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-// MUST be called after PutManifest (signatures may reference manifest contents).
+// MUST be called after PutManifestWithOptions (signatures may reference manifest contents).
 func (s *storageImageDestination) PutSignaturesWithFormat(ctx context.Context, signatures []signature.Signature, instanceDigest *digest.Digest) error {
 	sizes := []int{}
 	sigblob := []byte{}

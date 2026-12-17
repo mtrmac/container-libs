@@ -224,20 +224,22 @@ func (s *Source) prepareLayerData(tarManifest *ManifestItem, parsedConfig *manif
 	return knownLayers, nil
 }
 
-// GetManifest returns the image's manifest along with its MIME type (which may be empty when it can't be determined but the manifest is available).
+// GetManifestWithDetails returns the image's manifest and related metadata.
 // It may use a remote (= slow) service.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to retrieve (when the primary manifest is a manifest list);
 // this never happens if the primary manifest is not a manifest list (e.g. if the source never returns manifest lists).
-// This source implementation does not support manifest lists, so the passed-in instanceDigest should always be nil,
-// as the primary manifest can not be a list, so there can be no secondary instances.
-func (s *Source) GetManifest(ctx context.Context, instanceDigest *digest.Digest) ([]byte, string, error) {
+//
+// WARNING: This is a raw access to the data as provided by the source; if the reference contains a digest, or instanceDigest is set,
+// callers must enforce the digest match themselves, typically by using image.UnparsedInstance to access the manifest instead
+// of calling this directly. (Compare the generic warning applicable to all of the [ImageSource] interface.)
+func (s *Source) GetManifestWithDetails(ctx context.Context, instanceDigest *digest.Digest) (private.ManifestDetails, error) {
 	if instanceDigest != nil {
 		// How did we even get here? GetManifest(ctx, nil) has returned a manifest.DockerV2Schema2MediaType.
-		return nil, "", errors.New(`Manifest lists are not supported by "docker-daemon:"`)
+		return private.ManifestDetails{}, errors.New(`Manifest lists are not supported by "docker-daemon:"`)
 	}
 	if s.generatedManifest == nil {
 		if err := s.ensureCachedDataIsPresent(); err != nil {
-			return nil, "", err
+			return private.ManifestDetails{}, err
 		}
 		m := manifest.Schema2{
 			SchemaVersion: 2,
@@ -252,7 +254,7 @@ func (s *Source) GetManifest(ctx context.Context, instanceDigest *digest.Digest)
 		for _, diffID := range s.orderedDiffIDList {
 			li, ok := s.knownLayers[diffID]
 			if !ok {
-				return nil, "", fmt.Errorf("Internal inconsistency: Information about layer %s missing", diffID)
+				return private.ManifestDetails{}, fmt.Errorf("Internal inconsistency: Information about layer %s missing", diffID)
 			}
 			m.LayersDescriptors = append(m.LayersDescriptors, manifest.Schema2Descriptor{
 				Digest:    diffID, // diffID is a digest of the uncompressed tarball
@@ -262,11 +264,15 @@ func (s *Source) GetManifest(ctx context.Context, instanceDigest *digest.Digest)
 		}
 		manifestBytes, err := json.Marshal(&m)
 		if err != nil {
-			return nil, "", err
+			return private.ManifestDetails{}, err
 		}
 		s.generatedManifest = manifestBytes
 	}
-	return s.generatedManifest, manifest.DockerV2Schema2MediaType, nil
+	return private.ManifestDetails{
+		Bytes:        s.generatedManifest,
+		MIMEType:     manifest.DockerV2Schema2MediaType,
+		SourceDigest: "",
+	}, nil
 }
 
 // uncompressedReadCloser is an io.ReadCloser that closes both the uncompressed stream and the underlying input.

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,6 +13,23 @@ import (
 )
 
 var _ private.ImageDestination = (*dockerImageDestination)(nil)
+
+func TestIterateOCITags(t *testing.T) {
+	for _, c := range []struct {
+		headers  http.Header
+		expected []string
+	}{
+		{http.Header{}, nil},
+		{http.Header{http.CanonicalHeaderKey("non-oci-tag"): {"value"}}, nil},
+		{http.Header{http.CanonicalHeaderKey("OCI-Tag"): {"tag-value"}}, []string{"tag-value"}},
+		{http.Header{http.CanonicalHeaderKey("OCI-Tag"): {"tag1, tag2", "tag3"}}, []string{"tag1", "tag2", "tag3"}},
+		{http.Header{http.CanonicalHeaderKey("OCI-Tag"): {" \t tag1 \t , \t tag2 \t "}}, []string{"tag1", "tag2"}},
+	} {
+		seq := iterateOCITag(c.headers)
+		res := slices.Collect(seq)
+		assert.Equal(t, c.expected, res)
+	}
+}
 
 func TestIsManifestInvalidError(t *testing.T) {
 	// Sadly only a smoke test; this really should record all known errors exactly as they happen.

@@ -30,8 +30,8 @@ type openshiftImageSource struct {
 	// Values specific to this image
 	newImageSourceOptions private.NewImageSourceOptions
 	// State
-	docker               types.ImageSource // The docker/distribution API endpoint, or nil if not resolved yet
-	imageStreamImageName string            // Resolved image identifier, or "" if not known yet
+	docker               private.ImageSource // The docker/distribution API endpoint, or nil if not resolved yet
+	imageStreamImageName string              // Resolved image identifier, or "" if not known yet
 }
 
 // newImageSource creates a new ImageSource for the specified reference.
@@ -71,15 +71,19 @@ func (s *openshiftImageSource) Close() error {
 	return err
 }
 
-// GetManifest returns the image's manifest along with its MIME type (which may be empty when it can't be determined but the manifest is available).
+// GetManifestWithDetails returns the image's manifest and related metadata.
 // It may use a remote (= slow) service.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to retrieve (when the primary manifest is a manifest list);
 // this never happens if the primary manifest is not a manifest list (e.g. if the source never returns manifest lists).
-func (s *openshiftImageSource) GetManifest(ctx context.Context, instanceDigest *digest.Digest) ([]byte, string, error) {
+//
+// WARNING: This is a raw access to the data as provided by the source; if the reference contains a digest, or instanceDigest is set,
+// callers must enforce the digest match themselves, typically by using image.UnparsedInstance to access the manifest instead
+// of calling this directly. (Compare the generic warning applicable to all of the [ImageSource] interface.)
+func (s *openshiftImageSource) GetManifestWithDetails(ctx context.Context, instanceDigest *digest.Digest) (private.ManifestDetails, error) {
 	if err := s.ensureImageIsResolved(ctx); err != nil {
-		return nil, "", err
+		return private.ManifestDetails{}, err
 	}
-	return s.docker.GetManifest(ctx, instanceDigest)
+	return s.docker.GetManifestWithDetails(ctx, instanceDigest)
 }
 
 // HasThreadSafeGetBlob indicates whether GetBlob can be executed concurrently.

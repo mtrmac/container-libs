@@ -91,8 +91,8 @@ type EditableImage interface {
 	// values might succeed.
 	EditedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (EditableImage, error)
 
-	// Manifest is like ImageSource.GetManifest, but the result is cached; it is OK to call this however often you need.
-	Manifest(ctx context.Context) ([]byte, string, error)
+	// ManifestWithDetails is like private.UnparsedImage.GetManifestWithDetails. FIXME better description.
+	ManifestWithDetails(ctx context.Context) (private.ManifestDetails, error)
 	genericConfigProvider
 }
 

@@ -8,6 +8,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/imagedestination/stubs"
+	"go.podman.io/image/v5/internal/manifest"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/signature"
 	"go.podman.io/image/v5/types"
@@ -58,7 +59,7 @@ func (w *wrapped) PutBlobWithOptions(ctx context.Context, stream io.Reader, inpu
 	// Check that the returned digest is compatible with options.Digests. If it isn’t, there’s nothing we can do, but at least the callers of PutBlobWithOptions
 	// won’t need to double-check.
 	//
-	// We could also check for options.Digests.MustUseSet() != "" && != digests.Canonical,
+	// We could have checked for options.Digests.MustUseSet() != "" && != digests.Canonical before calling PutBlob,
 	// but that would also reject transports which can handle it fine (at least when given an acceptable digest in inputInfo.Digest).
 	if _, err := options.Digests.Choose(digests.Situation{
 		Preexisting:                 res.Digest,
@@ -88,9 +89,33 @@ func (w *wrapped) TryReusingBlobWithOptions(ctx context.Context, info types.Blob
 	if options.RequiredCompression != nil {
 		return false, private.ReusedBlob{}, nil
 	}
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 info.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+	}); err != nil {
+		// If options.Digests and options.CannotChangeDigestReason conflict, there is no valid digest algorithm.
+		// We could return the error here, but it would be in a context of "trying to reuse a blob",
+		// and users focus the reuse aspect.
+		// Instead, just return "no match", and let the error surface in a later upload attempt.
+		return false, private.ReusedBlob{}, nil
+	}
 	reused, blob, err := w.TryReusingBlob(ctx, info, options.Cache, options.CanSubstitute)
 	if !reused || err != nil {
 		return reused, private.ReusedBlob{}, err
+	}
+	if options.CannotChangeDigestReason != "" && blob.Digest != info.Digest {
+		// This should not happen because CannotChangeDigestReason implies !CanSubstitute.
+		return false, private.ReusedBlob{}, fmt.Errorf("external transport returned a non-matching digest %q for %q",
+			blob.Digest, info.Digest)
+	}
+	if _, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 blob.Digest,
+		CannotChangeAlgorithmReason: "external transport API does not allow choosing a digest algorithm",
+	}); err != nil {
+		// Return an error, not nil, because the ImageDestination API requires PutBlob/TryReusingBlob to happen in layer order;
+		// TryReusingBlob found a match, but we can’t use the result; _and_ we can’t fall back to PutBlob because that
+		// would be two calls per one layer.
+		return false, private.ReusedBlob{}, err
 	}
 	return true, private.ReusedBlob{
 		Digest:               blob.Digest,
@@ -103,10 +128,60 @@ func (w *wrapped) TryReusingBlobWithOptions(ctx context.Context, info types.Blob
 	}, nil
 }
 
+// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+// and returns a digest that can be used to refer to the manifest: this must be set
+// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+// are meaningless in the transport.
+//
+// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+func (w *wrapped) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
+	var manifestDigest digest.Digest
+	var instanceDigest *digest.Digest
+	// We can’t pass options.Digests to PutManifest, so choose one algorithm in advance and hope
+	// for the best.
+	if options.IsInstance {
+		digestAlgorithm, err := options.Digests.Choose(digests.Situation{
+			Preexisting:                 options.OriginalDigest,
+			CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		})
+		if err != nil {
+			return "", err
+		}
+		md, err := manifest.DigestWithAlgorithm(manifestBytes, digestAlgorithm)
+		if err != nil {
+			return "", err
+		}
+		manifestDigest = md
+		instanceDigest = &manifestDigest
+	} else {
+		// We don’t _know_ whether “top-level digest references are meaningless in the transport”
+		// and things like (podman push --digestfile) expect a value, so we can't safely ignore digests.Options
+		// and return "".
+		if _, err := options.Digests.Choose(digests.Situation{
+			Preexisting:                 options.OriginalDigest,
+			CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+			MustUseCanonicalReason:      "external transport API does not allow choosing a digest algorithm",
+		}); err != nil {
+			return "", err
+		}
+		md, err := manifest.DigestWithAlgorithm(manifestBytes, digest.Canonical)
+		if err != nil {
+			return "", err
+		}
+		manifestDigest = md
+		instanceDigest = nil
+	}
+	if err := w.PutManifest(ctx, manifestBytes, instanceDigest); err != nil {
+		return "", err
+	}
+	return manifestDigest, nil
+}
+
 // PutSignaturesWithFormat writes a set of signatures to the destination.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to write or overwrite the signatures for
 // (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-// MUST be called after PutManifest (signatures may reference manifest contents).
+// MUST be called after PutManifestWithOptions (signatures may reference manifest contents).
 func (w *wrapped) PutSignaturesWithFormat(ctx context.Context, signatures []signature.Signature, instanceDigest *digest.Digest) error {
 	simpleSigs := [][]byte{}
 	for _, sig := range signatures {

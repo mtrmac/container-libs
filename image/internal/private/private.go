@@ -37,6 +37,16 @@ type NewImageSourceOptions struct {
 // ImageSourceInternalOnly is the part of private.ImageSource that is not
 // a part of types.ImageSource.
 type ImageSourceInternalOnly interface {
+	// GetManifestWithDetails returns the image's manifest and related metadata.
+	// It may use a remote (= slow) service.
+	// If instanceDigest is not nil, it contains a digest of the specific manifest instance to retrieve (when the primary manifest is a manifest list);
+	// this never happens if the primary manifest is not a manifest list (e.g. if the source never returns manifest lists).
+	//
+	// WARNING: This is a raw access to the data as provided by the source; if the reference contains a digest, or instanceDigest is set,
+	// callers must enforce the digest match themselves, typically by using image.UnparsedInstance to access the manifest instead
+	// of calling this directly. (Compare the generic warning applicable to all of the [ImageSource] interface.)
+	GetManifestWithDetails(ctx context.Context, instanceDigest *digest.Digest) (ManifestDetails, error)
+
 	// SupportsGetBlobAt() returns true if GetBlobAt (BlobChunkAccessor) is supported.
 	SupportsGetBlobAt() bool
 	// BlobChunkAccessor.GetBlobAt is available only if SupportsGetBlobAt().
@@ -53,6 +63,15 @@ type ImageSourceInternalOnly interface {
 type ImageSource interface {
 	types.ImageSource
 	ImageSourceInternalOnly
+}
+
+// ManifestDetails is the return value of GetManifestWithDetails.
+type ManifestDetails struct {
+	Bytes    []byte
+	MIMEType string // "" if not recorded in the transport (heuristics should happen in callers instead)
+	// If not "", the digest of the manifest as it exists on the source.
+	// WARNING: The caller must validate it matches the contents before relying on the value.
+	SourceDigest digest.Digest
 }
 
 // ImageDestinationInternalOnly is the part of private.ImageDestination that is not
@@ -93,10 +112,19 @@ type ImageDestinationInternalOnly interface {
 	// If the transport can not reuse the requested blob, TryReusingBlob returns (false, {}, nil); it returns a non-nil error only on an unexpected failure.
 	TryReusingBlobWithOptions(ctx context.Context, info types.BlobInfo, options TryReusingBlobOptions) (bool, ReusedBlob, error)
 
+	// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+	// and returns a digest that can be used to refer to the manifest: this must be set
+	// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+	// are meaningless in the transport.
+	//
+	// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+	// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+	PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options PutManifestOptions) (digest.Digest, error)
+
 	// PutSignaturesWithFormat writes a set of signatures to the destination.
 	// If instanceDigest is not nil, it contains a digest of the specific manifest instance to write or overwrite the signatures for
 	// (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-	// MUST be called after PutManifest (signatures may reference manifest contents).
+	// MUST be called after PutManifestWithOptions (signatures may reference manifest contents).
 	PutSignaturesWithFormat(ctx context.Context, signatures []signature.Signature, instanceDigest *digest.Digest) error
 
 	// CommitWithOptions marks the process of storing the image as successful and asks for the image to be persisted.
@@ -148,10 +176,20 @@ type PutBlobPartialOptions struct {
 
 // TryReusingBlobOptions are used in TryReusingBlobWithOptions.
 type TryReusingBlobOptions struct {
-	Cache blobinfocache.BlobInfoCache2 // Cache to use and/or update.
+	Cache   blobinfocache.BlobInfoCache2 // Cache to use and/or update.
+	Digests digests.Options
 	// If true, it is allowed to use an equivalent of the desired blob;
 	// in that case the returned info may not match the input.
 	CanSubstitute bool
+	// If not "", this is the reason the destination must use precisely the input digest
+	// (in particular, use that algorithm).
+	// This implies !CanSubstitute, but there is still a difference, which matters only
+	// if options.Digests is set to "prefer" a different digest algorithm than the input.
+	// In that case, if CannotChangeDigestReason == "", we do have the option to use the preferred
+	// digest algorithm (by uploading), so TryReusingBlobWithOptions should reject the match.
+	// OTOH, if CannotChangeDigestReason != "", that overrides the preferred digest algorithm,
+	// and the match should be accepted.
+	CannotChangeDigestReason string
 
 	// The following fields are new to internal/private.  Users of internal/private MUST fill them in,
 	// but they also must expect that they will be ignored by types.ImageDestination transports.
@@ -185,12 +223,23 @@ type ReusedBlob struct {
 	MatchedByTOCDigest bool // Whether the layer was reused/matched by TOC digest. Used only for UI purposes.
 }
 
+// PutManifestOptions are used in PutManifestWithOptions.
+type PutManifestOptions struct {
+	Digests digests.Options
+
+	IsInstance     bool          // True if the manifest is an instance (within a multi-image).
+	OriginalDigest digest.Digest // "" if not known / relevant
+	// If not "", OriginalDigest must be set, and this is the reason why PutManifestOptions is provided with a digest
+	// and the destination must use precisely that one (in particular, use that algorithm).
+	CannotChangeDigestReason string
+}
+
 // CommitOptions are used in CommitWithOptions
 type CommitOptions struct {
 	// UnparsedToplevel contains data about the top-level manifest of the source (which may be a single-arch image or a manifest list
-	// if PutManifest was only called for the single-arch image with instanceDigest == nil), primarily to allow lookups by the
+	// if PutManifestWithOptions was only called for the single-arch image with !options.IsInstance), primarily to allow lookups by the
 	// original manifest list digest, if desired.
-	UnparsedToplevel types.UnparsedImage
+	UnparsedToplevel UnparsedImage
 	// ReportResolvedReference, if set, asks the transport to store a “resolved” (more detailed) reference to the created image
 	// into the value this option points to.
 	// What “resolved” means is transport-specific.
@@ -254,6 +303,15 @@ var _ error = FullBlobResponseError{} // Disambiguate whether *FullBlobResponseE
 // UnparsedImage is an internal extension to the types.UnparsedImage interface.
 type UnparsedImage interface {
 	types.UnparsedImage
+
+	// ManifestWithDetails is like ImageSource.GetManifestWithDetails, but:
+	// - the result is cached; it is OK to call this however often you need.
+	// - MIMEType is set if it can be determined (even if the transport does not provide it)
+	// - SourceDigest is only set if it matches the contents (if the transport returns a non-matching one, it is ignored)
+	//
+	// Users of UnparsedImage are promised that this validates the image
+	// against either i.instanceDigest if set, or against a digest included in i.src.Reference.
+	ManifestWithDetails(ctx context.Context) (ManifestDetails, error)
 	// UntrustedSignatures is like ImageSource.GetSignaturesWithFormat, but the result is cached; it is OK to call this however often you need.
 	UntrustedSignatures(ctx context.Context) ([]signature.Signature, error)
 }

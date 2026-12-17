@@ -5,10 +5,12 @@ import (
 	"fmt"
 
 	"github.com/opencontainers/go-digest"
+	"github.com/sirupsen/logrus"
 	"go.podman.io/image/v5/docker/reference"
 	"go.podman.io/image/v5/internal/private"
 	"go.podman.io/image/v5/internal/signature"
 	"go.podman.io/image/v5/manifest"
+	"go.podman.io/image/v5/transports"
 	"go.podman.io/image/v5/types"
 )
 
@@ -19,11 +21,11 @@ import (
 type UnparsedImage struct {
 	src            private.ImageSource
 	instanceDigest *digest.Digest
-	cachedManifest []byte // A private cache for Manifest(); nil if not yet known.
-	// A private cache for Manifest(), may be the empty string if guessing failed.
-	// Valid iff cachedManifest is not nil.
-	cachedManifestMIMEType string
-	cachedSignatures       []signature.Signature // A private cache for Signatures(); nil if not yet known.
+	// A private cache for ManifestWithDetails(); nil if not yet known.
+	// MIMEType is set if it can be determined (i.e. if the transport does not provide it,
+	// we cache the guess, but it can still be "").
+	cachedManifest   *private.ManifestDetails
+	cachedSignatures []signature.Signature // A private cache for Signatures(); nil if not yet known.
 }
 
 // UnparsedInstance returns a types.UnparsedImage implementation for (source, instanceDigest).
@@ -54,28 +56,61 @@ func (i *UnparsedImage) Reference() types.ImageReference {
 // Users of UnparsedImage are promised that this validates the image
 // against either i.instanceDigest if set, or against a digest included in i.src.Reference.
 func (i *UnparsedImage) Manifest(ctx context.Context) ([]byte, string, error) {
+	md, err := i.ManifestWithDetails(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	return md.Bytes, md.MIMEType, nil
+}
+
+// ManifestWithDetails is like ImageSource.GetManifestWithDetails, but:
+// - the result is cached; it is OK to call this however often you need.
+// - MIMEType is set if it can be determined (even if the transport does not provide it)
+// - SourceDigest is only set if it matches the contents (if the transport returns a non-matching one, it is ignored)
+//
+// Users of UnparsedImage are promised that this validates the image
+// against either i.instanceDigest if set, or against a digest included in i.src.Reference.
+func (i *UnparsedImage) ManifestWithDetails(ctx context.Context) (private.ManifestDetails, error) {
 	if i.cachedManifest == nil {
-		m, mt, err := i.src.GetManifest(ctx, i.instanceDigest)
+		md, err := i.src.GetManifestWithDetails(ctx, i.instanceDigest)
 		if err != nil {
-			return nil, "", err
+			return private.ManifestDetails{}, err
 		}
 
 		// ImageSource.GetManifest does not do digest verification, but we do;
 		// this immediately protects also any user of types.Image.
-		if digest, haveDigest := i.expectedManifestDigest(); haveDigest {
-			matches, err := manifest.MatchesDigest(m, digest)
+		expectedDigest, haveExpectedDigest := i.expectedManifestDigest()
+		if haveExpectedDigest {
+			matches, err := manifest.MatchesDigest(md.Bytes, expectedDigest)
 			if err != nil {
-				return nil, "", fmt.Errorf("computing manifest digest: %w", err)
+				return private.ManifestDetails{}, fmt.Errorf("computing manifest digest: %w", err)
 			}
 			if !matches {
-				return nil, "", fmt.Errorf("Manifest does not match provided manifest digest %s", digest)
+				return private.ManifestDetails{}, fmt.Errorf("Manifest does not match provided manifest digest %s", expectedDigest)
+			}
+		}
+		if md.MIMEType == "" {
+			md.MIMEType = manifest.GuessMIMEType(md.Bytes) // May still be "", e.g. if the data is not valid JSON.
+		}
+		if md.SourceDigest != "" {
+			logrus.Debugf("%s reports manifest digest %q", transports.ImageName(i.Reference()), md.SourceDigest)
+			if haveExpectedDigest && md.SourceDigest == expectedDigest {
+				// We have validated the digest above, no need to compute it again
+			} else {
+				matches, err := manifest.MatchesDigest(md.Bytes, md.SourceDigest)
+				if err != nil {
+					return private.ManifestDetails{}, fmt.Errorf("computing manifest digest: %w", err)
+				}
+				if !matches {
+					logrus.Warningf("%s reports manifest digest %q which does not match the actual manifest", transports.ImageName(i.Reference()), md.SourceDigest)
+					md.SourceDigest = ""
+				}
 			}
 		}
 
-		i.cachedManifest = m
-		i.cachedManifestMIMEType = mt
+		i.cachedManifest = &md
 	}
-	return i.cachedManifest, i.cachedManifestMIMEType, nil
+	return *i.cachedManifest, nil
 }
 
 // expectedManifestDigest returns a the expected value of the manifest digest, and an indicator whether it is known.

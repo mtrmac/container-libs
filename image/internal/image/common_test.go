@@ -30,9 +30,9 @@ func TestCommonImageEditedImage(t *testing.T) {
 		LayerInfos: layerInfos,
 	}, EditedImageInfo{})
 	require.NoError(t, err)
-	manifestblob, mt, err := res.Manifest(context.Background())
+	md, err := res.ManifestWithDetails(context.Background())
 	require.NoError(t, err)
-	m, err := manifestInstanceFromBlob(context.Background(), nil, originalSrc, manifestblob, mt)
+	m, err := manifestInstanceFromBlob(context.Background(), nil, originalSrc, md.Bytes, md.MIMEType)
 	require.NoError(t, err)
 	assert.Equal(t, layerInfos, m.LayerInfos())
 

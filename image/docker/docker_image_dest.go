@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"net/http"
 	"net/url"
@@ -35,7 +36,6 @@ import (
 	"go.podman.io/image/v5/internal/uploadreader"
 	"go.podman.io/image/v5/manifest"
 	"go.podman.io/image/v5/pkg/blobinfocache/none"
-	compressiontypes "go.podman.io/image/v5/pkg/compression/types"
 	"go.podman.io/image/v5/types"
 )
 
@@ -45,8 +45,9 @@ type dockerImageDestination struct {
 	stubs.IgnoresOriginalOCIConfig
 	stubs.NoPutBlobPartialInitialize
 
-	ref dockerReference
-	c   *dockerClient
+	ref        dockerReference
+	c          *dockerClient
+	sha256Only bool
 	// State
 	manifestDigest digest.Digest // or "" if not yet known.
 }
@@ -81,8 +82,9 @@ func newImageDestination(sys *types.SystemContext, ref dockerReference) (private
 		}),
 		NoPutBlobPartialInitialize: stubs.NoPutBlobPartial(ref),
 
-		ref: ref,
-		c:   c,
+		ref:        ref,
+		c:          c,
+		sha256Only: registryConfig.sha256Only(ref),
 	}
 	dest.Compat = impl.AddCompat(dest)
 	return dest, nil
@@ -137,7 +139,24 @@ func (c *sizeCounter) Write(p []byte) (n int, err error) {
 // to any other readers for download using the supplied digest.
 // If stream.Read() at any time, ESPECIALLY at end of input, returns an error, PutBlobWithOptions MUST 1) fail, and 2) delete any data stored so far.
 func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream io.Reader, inputInfo types.BlobInfo, options private.PutBlobOptions) (private.UploadedBlob, error) {
-	if _, err := options.Digests.Choose(digests.Situation{Preexisting: digest.Canonical.FromBytes(nil), CannotChangeAlgorithmReason: "transport does not implement PutBlobWithOptions.Digests yet"}); err != nil {
+	// Ideally, initiateBlobUpload with an unsupported digest algorithm would reliably fail.
+	// In practice, existing registry implementations (at least distribution/distribution and Quay as of 2026-12)
+	// silently ignore the parameter, and let the upload start, only for it to fail at the end with a digest
+	// failure.
+	// So, we ~must provide users the sha256-only option in registries.d so that pushes of non-SHA-256 images
+	// can automatically trigger a digest conversion, without having to configure every push individually.
+	// FIXME: Propose a distribution-spec change to confirm that the digest was applied?
+	var mustUseCanonicalReason string
+	if d.sha256Only {
+		mustUseCanonicalReason = "registry is configured as sha256-only in registries.d"
+	}
+
+	digestAlgorithm, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 inputInfo.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+		MustUseCanonicalReason:      mustUseCanonicalReason,
+	})
+	if err != nil {
 		return private.UploadedBlob{}, err
 	}
 
@@ -146,7 +165,11 @@ func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream 
 	// the source blob is uncompressed, and the destination blob is being compressed "on the fly".
 	if inputInfo.Digest == "" && d.c.sys != nil && d.c.sys.DockerRegistryPushPrecomputeDigests {
 		logrus.Debugf("Precomputing digest layer for %s", reference.Path(d.ref.ref))
-		streamCopy, cleanup, err := streamdigest.ComputeBlobInfo(d.c.sys, stream, &inputInfo)
+		// This makes a single bet on digestAlgorithm being acceptable to the registry; if it isn’t,
+		// we may fall back to digest.Canonical, but we will not pre-compute the digest prior to upload again,
+		// and we will upload without the tryReusingExactBlob check.
+		// Pre-computing the digest on the fallback path might be implemented in the future.
+		streamCopy, cleanup, err := streamdigest.ComputeBlobInfo(d.c.sys, stream, &inputInfo, digestAlgorithm)
 		if err != nil {
 			return private.UploadedBlob{}, err
 		}
@@ -154,39 +177,38 @@ func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream 
 		stream = streamCopy
 	}
 
-	if inputInfo.Digest != "" {
-		// This should not really be necessary, at least the copy code calls TryReusingBlob automatically.
-		// Still, we need to check, if only because the "initiate upload" endpoint does not have a documented "blob already exists" return value.
-		haveBlob, reusedInfo, err := d.tryReusingExactBlob(ctx, inputInfo, options.Cache)
+	reusedBlob, uploadLocation, err := d.initiateBlobUpload(ctx, inputInfo, digestAlgorithm, &options)
+	if err != nil {
+		if _, ok := errors.AsType[initiateBlobUploadDigestRejectedError](err); !ok {
+			return private.UploadedBlob{}, err
+		}
+		// If the preferred algorithm didn’t work, try falling back to digest.Canonical.
+		if digestAlgorithm == digest.Canonical {
+			return private.UploadedBlob{}, err
+		}
+		if _, err2 := options.Digests.Choose(digests.Situation{
+			Preexisting:                 inputInfo.Digest,
+			CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+			MustUseCanonicalReason:      fmt.Sprintf("registry does not support uploading blobs with non-%s digests", digest.Canonical.String()),
+		}); err2 != nil {
+			return private.UploadedBlob{}, fmt.Errorf("%w (initiating upload: %w)", err2, err) //nolint:errorlint // "only one %w verb is permitted per format string", the errorf-multi option is set incorrectly.
+		}
+		digestAlgorithm = digest.Canonical
+
+		reusedBlob, uploadLocation, err = d.initiateBlobUpload(ctx, inputInfo, digestAlgorithm, &options)
 		if err != nil {
 			return private.UploadedBlob{}, err
 		}
-		if haveBlob {
-			return private.UploadedBlob{Digest: reusedInfo.Digest, Size: reusedInfo.Size}, nil
-		}
+	}
+	if reusedBlob != nil {
+		return *reusedBlob, nil
 	}
 
-	// FIXME? Chunked upload, progress reporting, etc.
-	uploadPath := fmt.Sprintf(blobUploadPath, reference.Path(d.ref.ref))
-	logrus.Debugf("Uploading %s", uploadPath)
-	res, err := d.c.makeRequest(ctx, http.MethodPost, uploadPath, nil, nil, v2Auth, nil)
-	if err != nil {
-		return private.UploadedBlob{}, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusAccepted {
-		logrus.Debugf("Error initiating layer upload, response %#v", *res)
-		return private.UploadedBlob{}, fmt.Errorf("initiating layer upload to %s in %s: %w", uploadPath, d.c.registry, registryHTTPResponseToError(res))
-	}
-	uploadLocation, err := res.Location()
-	if err != nil {
-		return private.UploadedBlob{}, fmt.Errorf("determining upload URL: %w", err)
-	}
-
-	digester, stream := putblobdigest.DigestIfCanonicalUnknown(stream, inputInfo)
+	digester, stream := putblobdigest.DigestIfAlgorithmUnknown(stream, inputInfo, digestAlgorithm)
 	sizeCounter := &sizeCounter{}
 	stream = io.TeeReader(stream, sizeCounter)
 
+	// FIXME? Chunked upload
 	uploadLocation, err = func() (*url.URL, error) { // A scope for defer
 		uploadReader := uploadreader.NewUploadReader(stream)
 		// This error text should never be user-visible, we terminate only after makeRequestToResolvedURL
@@ -217,7 +239,7 @@ func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream 
 	locationQuery := uploadLocation.Query()
 	locationQuery.Set("digest", blobDigest.String())
 	uploadLocation.RawQuery = locationQuery.Encode()
-	res, err = d.c.makeRequestToResolvedURL(ctx, http.MethodPut, uploadLocation, map[string][]string{"Content-Type": {"application/octet-stream"}}, nil, -1, v2Auth, nil)
+	res, err := d.c.makeRequestToResolvedURL(ctx, http.MethodPut, uploadLocation, map[string][]string{"Content-Type": {"application/octet-stream"}}, nil, -1, v2Auth, nil)
 	if err != nil {
 		return private.UploadedBlob{}, err
 	}
@@ -230,6 +252,71 @@ func (d *dockerImageDestination) PutBlobWithOptions(ctx context.Context, stream 
 	logrus.Debugf("Upload of layer %s complete", blobDigest)
 	options.Cache.RecordKnownLocation(d.ref.Transport(), bicTransportScope(d.ref), blobDigest, newBICLocationReference(d.ref))
 	return private.UploadedBlob{Digest: blobDigest, Size: sizeCounter.size}, nil
+}
+
+// initiateBlobUploadDigestRejectedError is returned by initiateBlobUpload if the cause _might_ be that the digest algorithm is rejected by the registry.
+type initiateBlobUploadDigestRejectedError struct {
+	err error
+}
+
+func (e initiateBlobUploadDigestRejectedError) Error() string {
+	return e.err.Error()
+}
+
+func (e initiateBlobUploadDigestRejectedError) Unwrap() error {
+	return e.err
+}
+
+// initiateBlobUpload either determines that a blob for inputInfo already exists on the registry using digestAlgorithm,
+// or initiates an upload for it.
+// Returns:
+// - uploadedBlob, nil, nil on reuse
+// - nil, uploadLocation, nil after successfully initiating an upload
+// The returned error is an initiateBlobUploadDigestRejectedError if the cause _might_ be that the digest algorithm is rejected by the registry.
+func (d *dockerImageDestination) initiateBlobUpload(ctx context.Context, inputInfo types.BlobInfo, digestAlgorithm digest.Algorithm, options *private.PutBlobOptions) (*private.UploadedBlob, *url.URL, error) {
+	if inputInfo.Digest != "" && inputInfo.Digest.Algorithm() == digestAlgorithm {
+		// This should not really be necessary, at least the copy code calls TryReusingBlob automatically.
+		// Still, we need to check, if only because the "initiate upload" endpoint does not have a documented "blob already exists" return value.
+		haveBlob, reusedInfo, err := d.tryReusingExactBlob(ctx, inputInfo, options.Cache)
+		if err != nil {
+			return nil, nil, err
+		}
+		if haveBlob {
+			return &private.UploadedBlob{Digest: reusedInfo.Digest, Size: reusedInfo.Size}, nil, nil
+		}
+	}
+
+	uploadQuery := url.Values{}
+	if digestAlgorithm != digest.Canonical {
+		uploadQuery.Set("digest-algorithm", digestAlgorithm.String())
+	}
+	uploadURL := url.URL{
+		Path:     fmt.Sprintf(blobUploadPath, reference.Path(d.ref.ref)),
+		RawQuery: uploadQuery.Encode(),
+	}
+	logrus.Debugf("Initiating upload %s", uploadURL.Redacted())
+	res, err := d.c.makeRequest(ctx, http.MethodPost, uploadURL.String(), nil, nil, v2Auth, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusAccepted {
+		// distribution-spec documents HTTP status 400, not a registry error value, for invalid digests.
+		// We interpret any 400 with a non-Canonical digest as possibly rejecting the digest algorithm; if the registry
+		// rejects the request for other reasons, we might retry and see it again.
+		// But because we are not sure, we gather the full registryHTTPResponseToError value, and let the caller report
+		// it if a fallback is not possible.
+		err := fmt.Errorf("initiating layer upload to %s in %s: %w", uploadURL.Redacted(), d.c.registry, registryHTTPResponseToError(res))
+		if res.StatusCode == http.StatusBadRequest && digestAlgorithm != digest.Canonical {
+			err = initiateBlobUploadDigestRejectedError{err: err}
+		}
+		return nil, nil, err
+	}
+	uploadLocation, err := res.Location()
+	if err != nil {
+		return nil, nil, fmt.Errorf("determining upload URL: %w", err)
+	}
+	return nil, uploadLocation, nil
 }
 
 // blobExists returns true iff repo contains a blob with digest, and if so, also its size.
@@ -325,13 +412,6 @@ func (d *dockerImageDestination) tryReusingExactBlob(ctx context.Context, info t
 	return false, private.ReusedBlob{}, nil
 }
 
-func optionalCompressionName(algo *compressiontypes.Algorithm) string {
-	if algo != nil {
-		return algo.Name()
-	}
-	return "nil"
-}
-
 // TryReusingBlobWithOptions checks whether the transport already contains, or can efficiently reuse, a blob, and if so, applies it to the current destination
 // (e.g. if the blob is a filesystem layer, this signifies that the changes it describes need to be applied again when composing a filesystem tree).
 // info.Digest must not be empty.
@@ -342,8 +422,10 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 		return false, private.ReusedBlob{}, errors.New("Can not check for a blob with unknown digest")
 	}
 
+	// We can ignore d.sha256Only throughout: We always verify d.blobExists, and that implies that the digest is supported.
+
 	originalCandidateKnownToBeMissing := false
-	if impl.OriginalCandidateMatchesTryReusingBlobOptions(options) {
+	if matchFailureReason := impl.ReasonWhyOriginalCandidateDoesNotMatchTryReusingBlobOptions(info, options); matchFailureReason == "" {
 		// First, check whether the blob happens to already exist at the destination.
 		haveBlob, reusedInfo, err := d.tryReusingExactBlob(ctx, info, options.Cache)
 		if err != nil {
@@ -354,8 +436,7 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 		}
 		originalCandidateKnownToBeMissing = true
 	} else {
-		logrus.Debugf("Ignoring exact blob match, compression %s does not match required %s or MIME types %#v",
-			optionalCompressionName(options.OriginalCompression), optionalCompressionName(options.RequiredCompression), options.PossibleManifestFormats)
+		logrus.Debugf("Ignoring exact blob match: %s", matchFailureReason)
 		// We can get here with a blob detected to be zstd when the user wants a zstd:chunked.
 		// In that case we keep originalCandiateKnownToBeMissing = false, so that if we find
 		// a BIC entry for this blob, we do use that entry and return a zstd:chunked entry
@@ -366,10 +447,31 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 	}
 
 	// Then try reusing blobs from other locations.
+	digestAlgorithm, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 info.Digest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+	})
+	if err != nil {
+		// If options.Digests and options.CannotChangeDigestReason conflict, there is no valid digest algorithm.
+		// We could return the error here, but it would be in a context of "trying to reuse a blob",
+		// and users focus the reuse aspect.
+		// Instead, just return "no match", and let the error surface in a later upload attempt.
+		return false, private.ReusedBlob{}, nil
+	}
+	// We never do cross-digest matches because there is no clean way to reason about collisions.
+	// That also means that the wanted digestAlgorithm, matching info.Digest.Algorithm(), is constant for all reuse candidates.
+	if digestAlgorithm != info.Digest.Algorithm() {
+		logrus.Debugf("Preferred algorithm %s does not match input %q, not looking for matches", digestAlgorithm, info.Digest.Algorithm())
+		return false, private.ReusedBlob{}, nil
+	}
+
 	candidates := options.Cache.CandidateLocations2(d.ref.Transport(), bicTransportScope(d.ref), info.Digest, blobinfocache.CandidateLocations2Options{
 		CanSubstitute:           options.CanSubstitute,
 		PossibleManifestFormats: options.PossibleManifestFormats,
 		RequiredCompression:     options.RequiredCompression,
+		// options.Digests are not a parameter for CandidateLocations2: the anticipated design is that candidates
+		// for info.Digest will only use the same algorithm as info.Digest, so options.Digests should not affect
+		// the candidate prioritization.
 	})
 	for _, candidate := range candidates {
 		var candidateRepo reference.Named
@@ -409,6 +511,10 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 		if originalCandidateKnownToBeMissing &&
 			candidateRepo.Name() == d.ref.ref.Name() && candidate.Digest == info.Digest {
 			logrus.Debug("... Already tried the primary destination")
+			continue
+		}
+		if candidate.Digest.Algorithm() != digestAlgorithm {
+			logrus.Debugf("... Digest algorithm %s does not match preferred %s", candidate.Digest.Algorithm(), digestAlgorithm)
 			continue
 		}
 
@@ -458,77 +564,113 @@ func (d *dockerImageDestination) TryReusingBlobWithOptions(ctx context.Context, 
 	return false, private.ReusedBlob{}, nil
 }
 
-// PutManifest writes manifest to the destination.
-// When the primary manifest is a manifest list, if instanceDigest is nil, we're saving the list
-// itself, else instanceDigest contains a digest of the specific manifest instance to overwrite the
-// manifest for; when the primary manifest is not a manifest list, instanceDigest should always be nil.
-// FIXME? This should also receive a MIME type if known, to differentiate between schema versions.
-// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize the schema),
-// but may accept a different manifest type, the returned error must be an ManifestTypeRejectedError.
-func (d *dockerImageDestination) PutManifest(ctx context.Context, m []byte, instanceDigest *digest.Digest) error {
-	var refTail string
-	if instanceDigest != nil {
-		// If the instanceDigest is provided, then use it as the refTail, because the reference,
+// PutManifestWithOptions writes manifest (with manifestMIMEType) to the destination,
+// and returns a digest that can be used to refer to the manifest: this must be set
+// if options.IsInstance, but may be "" if !options.IsInstance and top-level digest references
+// are meaningless in the transport.
+//
+// If the destination is in principle available, refuses this manifest type (e.g. it does not recognize manifestMIMEType),
+// but may accept a different manifest type, the returned error must be a types.ManifestTypeRejectedError.
+func (d *dockerImageDestination) PutManifestWithOptions(ctx context.Context, manifestBytes []byte, manifestMIMEType string, options private.PutManifestOptions) (digest.Digest, error) {
+	// FIXME: if d.ref is a digested reference, the digest is completely ignored now!
+	var tag string
+	if options.IsInstance {
+		// If options.IsInstance, upload to a digest, because d.ref,
 		// whether it includes a tag or a digest, refers to the list as a whole, and not this
 		// particular instance.
-		refTail = instanceDigest.String()
-		// Double-check that the manifest we've been given matches the digest we've been given.
-		// This also validates the format of instanceDigest.
-		matches, err := manifest.MatchesDigest(m, *instanceDigest)
-		if err != nil {
-			return fmt.Errorf("digesting manifest in PutManifest: %w", err)
-		}
-		if !matches {
-			manifestDigest, merr := manifest.Digest(m)
-			if merr != nil {
-				return fmt.Errorf("Attempted to PutManifest using an explicitly specified digest (%q) that didn't match the manifest's digest: %w", instanceDigest.String(), merr)
-			}
-			return fmt.Errorf("Attempted to PutManifest using an explicitly specified digest (%q) that didn't match the manifest's digest (%q)", instanceDigest.String(), manifestDigest.String())
-		}
-	} else {
-		// Compute the digest of the main manifest, or the list if it's a list, so that we
-		// have a digest value to use if we're asked to save a signature for the manifest.
-		digest, err := manifest.Digest(m)
-		if err != nil {
-			return err
-		}
-		d.manifestDigest = digest
-		if d.ref.isUnknownDigest {
-			refTail = digest.String()
-		} else {
-			// The refTail should be either a digest (which we expect to match the value we just
-			// computed) or a tag name.
-			refTail, err = d.ref.tagOrDigest()
-			if err != nil {
-				return err
-			}
-		}
+	} else if ref, ok := d.ref.ref.(reference.NamedTagged); ok { // ok == false if d.ref.isUnknownDigest
+		tag = ref.Tag()
 	}
 
-	return d.uploadManifest(ctx, m, refTail)
+	digestAlgorithm, err := options.Digests.Choose(digests.Situation{
+		Preexisting:                 options.OriginalDigest,
+		CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+	})
+	if err != nil {
+		return "", err
+	}
+	manifestDigest, err := d.uploadManifest(ctx, manifestBytes, manifestMIMEType, digestAlgorithm, tag)
+	if err != nil {
+		if _, ok := errors.AsType[digestTagUnsupportedError](err); !ok {
+			return "", err
+		}
+		// If the preferred algorithm didn’t work, try falling back to digest.Canonical.
+		if digestAlgorithm == digest.Canonical {
+			return "", err
+		}
+		if _, err2 := options.Digests.Choose(digests.Situation{
+			Preexisting:                 options.OriginalDigest,
+			CannotChangeAlgorithmReason: options.CannotChangeDigestReason,
+			MustUseCanonicalReason:      fmt.Sprintf("registry does not support tagging manifests with non-%s digests", digest.Canonical.String()),
+		}); err2 != nil {
+			return "", fmt.Errorf("%w (uploading manifest: %w)", err2, err) //nolint:errorlint // "only one %w verb is permitted per format string", the errorf-multi option is set incorrectly.
+		}
+		md, err := d.uploadManifest(ctx, manifestBytes, manifestMIMEType, digest.Canonical, tag)
+		if err != nil {
+			return "", err
+		}
+		manifestDigest = md
+	}
+	if !options.IsInstance {
+		// Record the digest of the main manifest, or the list if it's a list, so that we
+		// have a digest value to use if we're asked to save a signature for the manifest.
+		d.manifestDigest = manifestDigest
+	}
+	return manifestDigest, nil
 }
 
-// uploadManifest writes manifest to tagOrDigest.
-func (d *dockerImageDestination) uploadManifest(ctx context.Context, m []byte, tagOrDigest string) error {
-	path := fmt.Sprintf(manifestPath, reference.Path(d.ref.ref), tagOrDigest)
-
-	headers := map[string][]string{}
-	mimeType := manifest.GuessMIMEType(m)
-	if mimeType != "" {
-		headers["Content-Type"] = []string{mimeType}
-	}
-	res, err := d.c.makeRequest(ctx, http.MethodPut, path, headers, bytes.NewReader(m), v2Auth, nil)
+// uploadManifest writes (manifestBytes, manifestMIMEType) to be referenceable using
+// - a digest using digestAlgorithm
+// - if tag != "", tag
+// and returns the corresponding manifest digest.
+// It may return a digestTagUnsupportedError; in that case the caller might want to retry using
+// a digest.Canonical digest.
+func (d *dockerImageDestination) uploadManifest(ctx context.Context, manifestBytes []byte, manifestMIMEType string,
+	digestAlgorithm digest.Algorithm, tag string,
+) (digest.Digest, error) {
+	manifestDigest, err := manifest.DigestWithAlgorithm(manifestBytes, digestAlgorithm)
 	if err != nil {
-		return err
+		return "", err
+	}
+
+	var tagOrDigest, expectedOCITag string
+	query := url.Values{}
+	switch {
+	case tag == "":
+		tagOrDigest = manifestDigest.String()
+	case manifestDigest.Algorithm() == digest.Canonical:
+		// Use the traditional API which does not require the "tag" parameter support
+		tagOrDigest = tag
+	default:
+		tagOrDigest = manifestDigest.String()
+		query.Set("tag", tag)
+		// This API was added to distribution-spec after version 1.1.1, so it’s possible the registry will ignore
+		// the "tag" query value; we must check for it in the response.
+		expectedOCITag = tag
+	}
+	u := url.URL{
+		Path:     fmt.Sprintf(manifestPath, reference.Path(d.ref.ref), tagOrDigest),
+		RawQuery: query.Encode(),
+	}
+	headers := map[string][]string{
+		"Content-Type": {manifestMIMEType},
+	}
+	res, err := d.c.makeRequest(ctx, http.MethodPut, u.String(), headers, bytes.NewReader(manifestBytes), v2Auth, nil)
+	if err != nil {
+		return "", err
 	}
 	defer res.Body.Close()
 	if !successStatus(res.StatusCode) {
 		rawErr := registryHTTPResponseToError(res)
-		err := fmt.Errorf("uploading manifest %s to %s: %w", tagOrDigest, d.ref.ref.Name(), rawErr)
+		queryPart := ""
+		if u.RawQuery != "" {
+			queryPart = "?" + u.RawQuery
+		}
+		err := fmt.Errorf("uploading manifest %s%s to %s: %w", tagOrDigest, queryPart, d.ref.ref.Name(), rawErr)
 		if isManifestInvalidError(rawErr) {
 			err = types.ManifestTypeRejectedError{Err: err}
 		}
-		return err
+		return "", err
 	}
 	// A HTTP server may not be a registry at all, and just return 200 OK to everything
 	// (in particular that can fairly easily happen after tearing down a website and
@@ -542,7 +684,45 @@ func (d *dockerImageDestination) uploadManifest(ctx context.Context, m []byte, t
 	if v := res.Header.Values("Docker-Content-Digest"); len(v) == 0 {
 		logrus.Debugf("Manifest upload response didn’t contain a Docker-Content-Digest header, it might not be a container registry")
 	}
-	return nil
+	if expectedOCITag != "" {
+		found := false
+		for elem := range iterateOCITag(res.Header) {
+			if elem == expectedOCITag {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", digestTagUnsupportedError{
+				digest: manifestDigest,
+				tag:    expectedOCITag,
+			}
+		}
+	}
+	return manifestDigest, nil
+}
+
+type digestTagUnsupportedError struct {
+	digest digest.Digest
+	tag    string
+}
+
+func (e digestTagUnsupportedError) Error() string {
+	return fmt.Sprintf("manifest upload using both a digest %q and tag %q is not supported by the registry", e.digest.String(), e.tag)
+}
+
+// iterateOCITag returns an iter.Seq iterating over OCI-Tag tag values in header.
+func iterateOCITag(header http.Header) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, h := range header.Values("OCI-Tag") {
+			for elem := range strings.SplitSeq(h, ",") {
+				elem = strings.Trim(elem, " \t")
+				if elem != "" && !yield(elem) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // successStatus returns true if the argument is a successful HTTP response
@@ -580,11 +760,11 @@ func isManifestInvalidError(err error) bool {
 // PutSignaturesWithFormat writes a set of signatures to the destination.
 // If instanceDigest is not nil, it contains a digest of the specific manifest instance to write or overwrite the signatures for
 // (when the primary manifest is a manifest list); this should always be nil if the primary manifest is not a manifest list.
-// MUST be called after PutManifest (signatures may reference manifest contents).
+// MUST be called after PutManifestWithOptions (signatures may reference manifest contents).
 func (d *dockerImageDestination) PutSignaturesWithFormat(ctx context.Context, signatures []signature.Signature, instanceDigest *digest.Digest) error {
 	if instanceDigest == nil {
 		if d.manifestDigest == "" {
-			// This shouldn’t happen, ImageDestination users are required to call PutManifest before PutSignatures
+			// This shouldn’t happen, ImageDestination users are required to call PutManifestWithOptions before PutSignatures
 			return errors.New("Unknown manifest digest, can't add signatures")
 		}
 		instanceDigest = &d.manifestDigest
@@ -747,8 +927,13 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 		annotations := sig.UntrustedAnnotations()
 
 		alreadyOnRegistry := false
+		// Match only using the manifests’ algorithm:
+		// - we don’t risk weak-algorithm collisions on strong-algorithm uploads
+		// - we can only compute the digest once instead of doing it for every layer
+		//   (or caching the payload blob digests per algorithm)
+		payloadBlobDigest := manifestDigest.Algorithm().FromBytes(payloadBlob)
 		for _, layer := range ociManifest.Layers {
-			if layerMatchesSigstoreSignature(layer, mimeType, payloadBlob, annotations) {
+			if layerMatchesSigstoreSignature(layer, mimeType, payloadBlob, payloadBlobDigest, annotations) {
 				logrus.Debugf("Signature with digest %s already exists on the registry", layer.Digest.String())
 				alreadyOnRegistry = true
 				break
@@ -761,7 +946,7 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 		// We don’t benefit from a real BlobInfoCache here because we never try to reuse/mount attachment payloads.
 		// That might eventually need to change if payloads grow to be not just signatures, but something
 		// significantly large.
-		sigDesc, err := d.putBlobBytesAsOCI(ctx, payloadBlob, mimeType, private.PutBlobOptions{
+		sigDesc, err := d.putBlobBytesAsOCI(ctx, payloadBlob, mimeType, manifestDigest.Algorithm(), private.PutBlobOptions{
 			Cache:      none.NoCache,
 			IsConfig:   false,
 			Digests:    digestOptions,
@@ -783,7 +968,7 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 	}
 	logrus.Debugf("Uploading updated sigstore attachment config")
 	// We don’t benefit from a real BlobInfoCache here because we never try to reuse/mount configs.
-	configDesc, err := d.putBlobBytesAsOCI(ctx, configBlob, imgspecv1.MediaTypeImageConfig, private.PutBlobOptions{
+	configDesc, err := d.putBlobBytesAsOCI(ctx, configBlob, imgspecv1.MediaTypeImageConfig, manifestDigest.Algorithm(), private.PutBlobOptions{
 		Cache:      none.NoCache,
 		IsConfig:   true,
 		Digests:    digestOptions,
@@ -804,19 +989,21 @@ func (d *dockerImageDestination) putSignaturesToSigstoreAttachments(ctx context.
 		return err
 	}
 	logrus.Debugf("Uploading sigstore attachment manifest")
-	return d.uploadManifest(ctx, manifestBlob, attachmentTag)
+	// We don’t check for digestTagUnsupportedError: manifestDigest.Algorithm() came from a successful upload,
+	// so attachmentManifestDigest should be equally supported.
+	if _, err := d.uploadManifest(ctx, manifestBlob, imgspecv1.MediaTypeImageManifest,
+		manifestDigest.Algorithm(), attachmentTag); err != nil {
+		return err
+	}
+	return nil
 }
 
 func layerMatchesSigstoreSignature(layer imgspecv1.Descriptor, mimeType string,
-	payloadBlob []byte, annotations map[string]string,
+	payloadBlob []byte, payloadBlobDigest digest.Digest, annotations map[string]string,
 ) bool {
 	if layer.MediaType != mimeType ||
 		layer.Size != int64(len(payloadBlob)) ||
-		// This is not quite correct, we should use the layer’s digest algorithm.
-		// But right now we don’t want to deal with corner cases like bad digest formats
-		// or unavailable algorithms; in the worst case we end up with duplicate signature
-		// entries.
-		layer.Digest.String() != digest.FromBytes(payloadBlob).String() ||
+		layer.Digest != payloadBlobDigest ||
 		!maps.Equal(layer.Annotations, annotations) {
 		return false
 	}
@@ -825,8 +1012,8 @@ func layerMatchesSigstoreSignature(layer imgspecv1.Descriptor, mimeType string,
 
 // putBlobBytesAsOCI uploads a blob with the specified contents, and returns an appropriate
 // OCI descriptor.
-func (d *dockerImageDestination) putBlobBytesAsOCI(ctx context.Context, contents []byte, mimeType string, options private.PutBlobOptions) (imgspecv1.Descriptor, error) {
-	blobDigest := digest.FromBytes(contents)
+func (d *dockerImageDestination) putBlobBytesAsOCI(ctx context.Context, contents []byte, mimeType string, digestAlgorithm digest.Algorithm, options private.PutBlobOptions) (imgspecv1.Descriptor, error) {
+	blobDigest := digestAlgorithm.FromBytes(contents)
 	info, err := d.PutBlobWithOptions(ctx, bytes.NewReader(contents),
 		types.BlobInfo{
 			Digest:    blobDigest,

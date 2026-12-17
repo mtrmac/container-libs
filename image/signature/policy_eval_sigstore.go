@@ -357,11 +357,11 @@ func (pr *prSigstoreSigned) isSignatureAccepted(ctx context.Context, image priva
 			return nil
 		},
 		ValidateSignedDockerManifestDigest: func(digest digest.Digest) error {
-			m, _, err := image.Manifest(ctx)
+			md, err := image.ManifestWithDetails(ctx)
 			if err != nil {
 				return err
 			}
-			digestMatches, err := manifest.MatchesDigest(m, digest)
+			digestMatches, err := manifest.MatchesDigest(md.Bytes, digest)
 			if err != nil {
 				return err
 			}
