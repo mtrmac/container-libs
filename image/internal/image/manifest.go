@@ -102,6 +102,7 @@ type EditedImageEdits struct {
 	// conversion can trigger its own config change.
 	ConfigInfo              *ConfigInfoUpdate
 	LayerInfos              []types.BlobInfo // Complete BlobInfos (size+digest+urls+annotations) which should replace the originals, in order (the root layer first, and then successive layered layers). BlobInfos' MediaType fields are ignored.
+	LayerDiffIDs            []digest.Digest  // Digest values for the _uncompressed_ contents of the blobs which have been uploaded, in the same order.
 	EmbeddedDockerReference reference.Named
 	ManifestMIMEType        string
 }
@@ -123,8 +124,7 @@ type EditedImageInfo struct {
 	Cache       blobinfocache.BlobInfoCache2 // Cache to optionally update with the uploaded blob or look up blob infos.
 	Digests     digests.Options
 
-	LayerInfos   []types.BlobInfo // Complete BlobInfos (size+digest) which have been uploaded, in order (the root layer first, and then successive layered layers)
-	LayerDiffIDs []digest.Digest  // Digest values for the _uncompressed_ contents of the blobs which have been uploaded, in the same order.
+	LayerInfos []types.BlobInfo // Complete BlobInfos (size+digest) which have been uploaded, in order (the root layer first, and then successive layered layers)
 }
 
 // manifestInstanceFromBlob returns a genericManifest implementation for (manblob, mt) in src.

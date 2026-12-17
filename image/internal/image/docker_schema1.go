@@ -181,8 +181,8 @@ func (m *manifestSchema1) convertToManifestSchema2(edits *EditedImageEdits, info
 	if info.LayerInfos != nil && len(info.LayerInfos) != len(m.m.FSLayers) {
 		return nil, fmt.Errorf("Internal error: uploaded %d blobs, but schema1 manifest has %d fsLayers", len(info.LayerInfos), len(m.m.FSLayers))
 	}
-	if info.LayerDiffIDs != nil && len(info.LayerDiffIDs) != len(m.m.FSLayers) {
-		return nil, fmt.Errorf("Internal error: collected %d DiffID values, but schema1 manifest has %d fsLayers", len(info.LayerDiffIDs), len(m.m.FSLayers))
+	if edits.LayerDiffIDs != nil && len(edits.LayerDiffIDs) != len(m.m.FSLayers) {
+		return nil, fmt.Errorf("Internal error: collected %d DiffID values, but schema1 manifest has %d fsLayers", len(edits.LayerDiffIDs), len(m.m.FSLayers))
 	}
 
 	var convertedLayerUpdates []types.BlobInfo // Only used if edits.LayerInfos != nil
@@ -206,8 +206,8 @@ func (m *manifestSchema1) convertToManifestSchema2(edits *EditedImageEdits, info
 				size = info.LayerInfos[v2Index].Size
 			}
 			var d digest.Digest
-			if info.LayerDiffIDs != nil {
-				d = info.LayerDiffIDs[v2Index]
+			if edits.LayerDiffIDs != nil {
+				d = edits.LayerDiffIDs[v2Index]
 			}
 			layers = append(layers, manifest.Schema2Descriptor{
 				MediaType: manifest.DockerV2Schema2LayerMediaType,

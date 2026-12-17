@@ -67,8 +67,7 @@ func (i *commonImage) UpdatedImage(ctx context.Context, options types.ManifestUp
 			Cache:       none.NoCache,
 			Digests:     digests.CanonicalDefault(),
 
-			LayerInfos:   options.InformationOnly.LayerInfos,
-			LayerDiffIDs: options.InformationOnly.LayerDiffIDs,
+			LayerInfos: options.InformationOnly.LayerInfos,
 		})
 	if err != nil {
 		return nil, err
@@ -80,6 +79,7 @@ func (i *commonImage) UpdatedImage(ctx context.Context, options types.ManifestUp
 func editedImageEditsFromManifestUpdateOptions(options *types.ManifestUpdateOptions) EditedImageEdits {
 	return EditedImageEdits{
 		LayerInfos:              options.LayerInfos,
+		LayerDiffIDs:            options.InformationOnly.LayerDiffIDs,
 		EmbeddedDockerReference: options.EmbeddedDockerReference,
 		ManifestMIMEType:        options.ManifestMIMEType,
 	}

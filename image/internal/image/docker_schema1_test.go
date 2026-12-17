@@ -61,9 +61,8 @@ var schema1FixtureLayerDiffIDs = []digest.Digest{
 }
 
 var schema1FixtureInfo = EditedImageInfo{
-	Digests:      digests.CanonicalDefault(),
-	LayerInfos:   schema1FixtureLayerInfos,
-	LayerDiffIDs: schema1FixtureLayerDiffIDs,
+	Digests:    digests.CanonicalDefault(),
+	LayerInfos: schema1FixtureLayerInfos,
 }
 
 var schema1WithThrowawaysFixtureLayerInfos = []types.BlobInfo{
@@ -434,6 +433,7 @@ func TestManifestSchema1EditedImage(t *testing.T) {
 		imgspecv1.MediaTypeImageManifest,
 	} {
 		_, err = original.editedImage(context.Background(), EditedImageEdits{
+			LayerDiffIDs:     schema1FixtureLayerDiffIDs,
 			ManifestMIMEType: mime,
 		}, schema1FixtureInfo)
 		assert.NoError(t, err, mime)
@@ -459,6 +459,7 @@ func TestManifestSchema1EditedImage(t *testing.T) {
 func TestManifestSchema1ConvertToSchema2(t *testing.T) {
 	original := manifestSchema1FromFixture(t, "schema1.json")
 	res, err := original.editedImage(context.Background(), EditedImageEdits{
+		LayerDiffIDs:     schema1FixtureLayerDiffIDs,
 		ManifestMIMEType: manifest.DockerV2Schema2MediaType,
 	}, schema1FixtureInfo)
 	require.NoError(t, err)
@@ -490,6 +491,7 @@ func TestManifestSchema1ConvertToSchema2(t *testing.T) {
 		digestDestInfo := schema1FixtureInfo
 		digestDestInfo.Digests = c.digests
 		res, err := original.editedImage(context.Background(), EditedImageEdits{
+			LayerDiffIDs:     schema1FixtureLayerDiffIDs,
 			ManifestMIMEType: manifest.DockerV2Schema2MediaType,
 		}, digestDestInfo)
 		require.NoError(t, err)
@@ -505,11 +507,11 @@ func TestManifestSchema1ConvertToSchema2(t *testing.T) {
 	updatedLayers, updatedLayersCopy := modifiedLayerInfos(t, schema1WithThrowawaysFixtureLayerInfos)
 	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos:       updatedLayers,
+		LayerDiffIDs:     schema1WithThrowawaysFixtureLayerDiffIDs,
 		ManifestMIMEType: manifest.DockerV2Schema2MediaType,
 	}, EditedImageInfo{
-		Digests:      digests.CanonicalDefault(),
-		LayerInfos:   updatedLayers,
-		LayerDiffIDs: schema1WithThrowawaysFixtureLayerDiffIDs,
+		Digests:    digests.CanonicalDefault(),
+		LayerInfos: updatedLayers,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, updatedLayersCopy, updatedLayers) // updatedLayers have not been modified in place
@@ -553,11 +555,11 @@ func TestManifestSchema1ConvertToSchema2(t *testing.T) {
 	encryptedLayers := layerInfosWithCryptoOperation(original.LayerInfos(), types.Encrypt)
 	_, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos:       encryptedLayers,
+		LayerDiffIDs:     schema1WithThrowawaysFixtureLayerDiffIDs,
 		ManifestMIMEType: manifest.DockerV2Schema2MediaType,
 	}, EditedImageInfo{
-		Digests:      digests.CanonicalDefault(),
-		LayerInfos:   updatedLayers,
-		LayerDiffIDs: schema1WithThrowawaysFixtureLayerDiffIDs,
+		Digests:    digests.CanonicalDefault(),
+		LayerInfos: updatedLayers,
 	})
 	assert.Error(t, err)
 
@@ -567,6 +569,7 @@ func TestManifestSchema1ConvertToSchema2(t *testing.T) {
 func TestManifestSchema1ConvertToManifestOCI1(t *testing.T) {
 	original := manifestSchema1FromFixture(t, "schema1.json")
 	res, err := original.editedImage(context.Background(), EditedImageEdits{
+		LayerDiffIDs:     schema1FixtureLayerDiffIDs,
 		ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
 	}, schema1FixtureInfo)
 	require.NoError(t, err)
@@ -598,6 +601,7 @@ func TestManifestSchema1ConvertToManifestOCI1(t *testing.T) {
 		digestDestInfo := schema1FixtureInfo
 		digestDestInfo.Digests = c.digests
 		res, err := original.editedImage(context.Background(), EditedImageEdits{
+			LayerDiffIDs:     schema1FixtureLayerDiffIDs,
 			ManifestMIMEType: manifest.DockerV2Schema2MediaType,
 		}, digestDestInfo)
 		require.NoError(t, err)
@@ -613,11 +617,11 @@ func TestManifestSchema1ConvertToManifestOCI1(t *testing.T) {
 	updatedLayers, updatedLayersCopy := modifiedLayerInfos(t, schema1WithThrowawaysFixtureLayerInfos)
 	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos:       updatedLayers,
+		LayerDiffIDs:     schema1WithThrowawaysFixtureLayerDiffIDs,
 		ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
 	}, EditedImageInfo{
-		Digests:      digests.CanonicalDefault(),
-		LayerInfos:   updatedLayers,
-		LayerDiffIDs: schema1WithThrowawaysFixtureLayerDiffIDs,
+		Digests:    digests.CanonicalDefault(),
+		LayerInfos: updatedLayers,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, updatedLayersCopy, updatedLayers) // updatedLayers have not been modified in place
@@ -661,11 +665,11 @@ func TestManifestSchema1ConvertToManifestOCI1(t *testing.T) {
 	encryptedLayers := layerInfosWithCryptoOperation(schema1WithThrowawaysFixtureLayerInfos, types.Encrypt)
 	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		LayerInfos:       encryptedLayers,
+		LayerDiffIDs:     schema1WithThrowawaysFixtureLayerDiffIDs,
 		ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
 	}, EditedImageInfo{
-		Digests:      digests.CanonicalDefault(),
-		LayerInfos:   encryptedLayers,
-		LayerDiffIDs: schema1WithThrowawaysFixtureLayerDiffIDs,
+		Digests:    digests.CanonicalDefault(),
+		LayerInfos: encryptedLayers,
 	})
 	require.NoError(t, err)
 	mt = res.manifestMIMEType()
@@ -753,6 +757,7 @@ func TestConvertSchema1ToManifestOCIWithAnnotations(t *testing.T) {
 	res, err := original.editedImage(context.Background(), EditedImageEdits{
 		ManifestMIMEType: imgspecv1.MediaTypeImageManifest,
 		LayerInfos:       layerInfoOverwrites,
+		LayerDiffIDs:     schema1FixtureLayerDiffIDs,
 	}, schema1FixtureInfo)
 	require.NoError(t, err)
 	assert.Equal(t, res.LayerInfos(), layerInfoOverwrites)
@@ -762,6 +767,7 @@ func TestConvertSchema1ToManifestOCIWithAnnotations(t *testing.T) {
 	res, err = original.editedImage(context.Background(), EditedImageEdits{
 		ManifestMIMEType: manifest.DockerV2Schema2MediaType,
 		LayerInfos:       layerInfoOverwrites,
+		LayerDiffIDs:     schema1FixtureLayerDiffIDs,
 	}, schema1FixtureInfo)
 	require.NoError(t, err)
 	assert.NotEqual(t, res.LayerInfos(), layerInfoOverwrites)

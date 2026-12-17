@@ -586,7 +586,7 @@ func (ic *imageCopier) copyLayers(ctx context.Context) ([]compressiontypes.Algor
 	// canAvoidCopyEntirely short-circuit conditions
 	ic.manifestEditInfo.LayerInfos = destInfos
 	if ic.diffIDsAreNeeded {
-		ic.manifestEditInfo.LayerDiffIDs = diffIDs
+		ic.manifestEdits.LayerDiffIDs = diffIDs
 	}
 	if srcInfosUpdated || layerDigestsDiffer(srcInfos, destInfos) {
 		ic.manifestEdits.LayerInfos = destInfos
