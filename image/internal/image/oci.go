@@ -131,8 +131,8 @@ func (m *manifestOCI1) Inspect(ctx context.Context) (*types.ImageInspectInfo, er
 	return m.m.Inspect(getter)
 }
 
-// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(edits) needs EditedImageInfo.LayerDiffIDs.
-// This is a horribly specific interface, but computing EditedImageInfo.LayerDiffIDs can be very expensive to compute
+// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(edits) needs EditedImageEdits.LayerDiffIDs.
+// This is a horribly specific interface, but computing EditedImageEdits.LayerDiffIDs can be very expensive to compute
 // (most importantly it forces us to download the full layers even if they are already present at the destination).
 func (m *manifestOCI1) EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) bool {
 	return false

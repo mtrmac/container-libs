@@ -51,8 +51,8 @@ type genericManifest interface {
 	// algorithms depends not on the current format, but possibly on the target of a conversion (if EditedImage converts
 	// to a different manifest format).
 	CanChangeLayerCompression(mimeType string) bool
-	// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(edits) needs EditedImageInfo.LayerDiffIDs.
-	// This is a horribly specific interface, but computing EditedImageInfo.LayerDiffIDs can be very expensive to compute
+	// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(edits) needs EditedImageEdits.LayerDiffIDs.
+	// This is a horribly specific interface, but computing EditedImageEdits.LayerDiffIDs can be very expensive to compute
 	// (most importantly it forces us to download the full layers even if they are already present at the destination).
 	EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) bool
 	// editedImage returns a genericManifest modified according to edits.
