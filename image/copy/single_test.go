@@ -215,7 +215,7 @@ func TestUpdatedBlobInfoFromReuse(t *testing.T) {
 
 func goDiffIDComputationGoroutineWithTimeout(layerStream io.ReadCloser, decompressor compressiontypes.DecompressorFunc) *diffIDResult {
 	ch := make(chan diffIDResult)
-	go diffIDComputationGoroutine(ch, layerStream, decompressor)
+	go diffIDComputationGoroutine(ch, layerStream, decompressor, digest.Canonical) // FIXME: Test algorithm
 	timeout := time.After(time.Second)
 	select {
 	case res := <-ch:
@@ -258,13 +258,13 @@ func TestComputeDiffID(t *testing.T) {
 		require.NoError(t, err, c.filename)
 		defer stream.Close()
 
-		diffID, err := computeDiffID(stream, c.decompressor)
+		diffID, err := computeDiffID(stream, c.decompressor, digest.Canonical) // FIXME: Test algorithm
 		require.NoError(t, err, c.filename)
 		assert.Equal(t, c.result, diffID)
 	}
 
 	// Error initializing decompression
-	_, err := computeDiffID(bytes.NewReader([]byte{}), compression.GzipDecompressor)
+	_, err := computeDiffID(bytes.NewReader([]byte{}), compression.GzipDecompressor, digest.Canonical) // FIXME: Test algorithm
 	assert.Error(t, err)
 
 	// Error reading input
@@ -272,6 +272,6 @@ func TestComputeDiffID(t *testing.T) {
 	defer reader.Close()
 	err = writer.CloseWithError(errors.New("Expected error reading input in computeDiffID"))
 	require.NoError(t, err)
-	_, err = computeDiffID(reader, nil)
+	_, err = computeDiffID(reader, nil, digest.Canonical) // FIXME: Test algorithm
 	assert.Error(t, err)
 }

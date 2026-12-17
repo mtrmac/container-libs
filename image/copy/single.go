@@ -18,6 +18,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/vbauerster/mpb/v8"
 	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/image"
 	"go.podman.io/image/v5/internal/imagesource"
 	"go.podman.io/image/v5/internal/pkg/platform"
@@ -785,17 +786,27 @@ func (ic *imageCopier) copyLayer(ctx context.Context, srcInfo types.BlobInfo, to
 
 	ic.c.printCopyInfo("blob", srcInfo)
 
-	diffIDIsNeeded := false
+	var diffIDAlgorithm digest.Algorithm // "" if we don’t need to compute a diff ID.
 	var cachedDiffID digest.Digest = ""
 	if ic.diffIDsAreNeeded {
+		// FIXME: Get original diff ID if available, compare digest algorithm.
+		da, err := ic.c.options.digestOptions.Choose(digests.Situation{
+			Preexisting:                 "", // FIXME: pre-existing diffID value
+			CannotChangeAlgorithmReason: ic.cannotModifyManifestReason,
+		})
+		if err != nil {
+			return types.BlobInfo{}, "", fmt.Errorf("choosing digest algorithm for a DiffID: %w", err)
+		}
 		cachedDiffID = ic.c.blobInfoCache.UncompressedDigest(srcInfo.Digest) // May be ""
-		diffIDIsNeeded = cachedDiffID == ""
+		if cachedDiffID == "" || cachedDiffID.Algorithm() != da {
+			diffIDAlgorithm = da
+		}
 	}
 	// When encrypting to decrypting, only use the simple code path. We might be able to optimize more
 	// (e.g. if we know the DiffID of an encrypted compressed layer, it might not be necessary to pull, decrypt and decompress again),
 	// but it’s not trivially safe to do such things, so until someone takes the effort to make a comprehensive argument, let’s not.
 	encryptingOrDecrypting := toEncrypt || (isOciEncrypted(srcInfo.MediaType) && ic.c.options.OciDecryptConfig != nil)
-	canAvoidProcessingCompleteLayer := !diffIDIsNeeded && !encryptingOrDecrypting
+	canAvoidProcessingCompleteLayer := diffIDAlgorithm == "" && !encryptingOrDecrypting
 
 	// Don’t read the layer from the source if we already have the blob, and optimizations are acceptable.
 	if canAvoidProcessingCompleteLayer {
@@ -935,13 +946,13 @@ func (ic *imageCopier) copyLayer(ctx context.Context, srcInfo types.BlobInfo, to
 		}
 		defer srcStream.Close()
 
-		blobInfo, diffIDChan, err := ic.copyLayerFromStream(ctx, srcStream, types.BlobInfo{Digest: srcInfo.Digest, Size: srcBlobSize, MediaType: srcInfo.MediaType, Annotations: srcInfo.Annotations}, diffIDIsNeeded, toEncrypt, bar, layerIndex, emptyLayer, reporter)
+		blobInfo, diffIDChan, err := ic.copyLayerFromStream(ctx, srcStream, types.BlobInfo{Digest: srcInfo.Digest, Size: srcBlobSize, MediaType: srcInfo.MediaType, Annotations: srcInfo.Annotations}, diffIDAlgorithm, toEncrypt, bar, layerIndex, emptyLayer, reporter)
 		if err != nil {
 			return types.BlobInfo{}, "", err
 		}
 
 		diffID := cachedDiffID
-		if diffIDIsNeeded {
+		if diffIDAlgorithm != "" {
 			select {
 			case <-ctx.Done():
 				return types.BlobInfo{}, "", ctx.Err()
@@ -1016,17 +1027,17 @@ func updatedBlobInfoFromReuse(inputInfo types.BlobInfo, reusedBlob private.Reuse
 // copyLayerFromStream is an implementation detail of copyLayer; mostly providing a separate “defer” scope.
 // it copies a blob with srcInfo (with known Digest and Annotations and possibly known Size) from srcStream to dest,
 // perhaps (de/re/)compressing the stream, and returns a complete blobInfo of the copied blob and
-// perhaps a <-chan diffIDResult if diffIDIsNeeded, to be read by the caller.
+// perhaps a <-chan diffIDResult using diffIDAlgorithm if diffIDAlgorithm != "", to be read by the caller.
 // The caller is responsible for calling reporter.reportSuccess() on success.
 func (ic *imageCopier) copyLayerFromStream(ctx context.Context, srcStream io.Reader, srcInfo types.BlobInfo,
-	diffIDIsNeeded bool, toEncrypt bool, bar *progressBar, layerIndex int, emptyLayer bool,
+	diffIDAlgorithm digest.Algorithm, toEncrypt bool, bar *progressBar, layerIndex int, emptyLayer bool,
 	reporter progressReporter,
 ) (types.BlobInfo, <-chan diffIDResult, error) {
 	var getDiffIDRecorder func(compressiontypes.DecompressorFunc) io.Writer // = nil
 	var diffIDChan chan diffIDResult
 
 	err := errors.New("Internal error: unexpected panic in copyLayer") // For pipeWriter.CloseWithbelow
-	if diffIDIsNeeded {
+	if diffIDAlgorithm != "" {
 		diffIDChan = make(chan diffIDResult, 1) // Buffered, so that sending a value after this or our caller has failed and exited does not block.
 		pipeReader, pipeWriter := io.Pipe()
 		defer func() { // Note that this is not the same as {defer pipeWriter.CloseWithError(err)}; we need err to be evaluated lazily.
@@ -1041,7 +1052,7 @@ func (ic *imageCopier) copyLayerFromStream(ctx context.Context, srcStream io.Rea
 			//
 			// If this gets never called, pipeReader will not be used anywhere, but pipeWriter will only be
 			// closed above, so we are happy enough with both pipeReader and pipeWriter to just get collected by GC.
-			go diffIDComputationGoroutine(diffIDChan, pipeReader, decompressor) // Closes pipeReader
+			go diffIDComputationGoroutine(diffIDChan, pipeReader, decompressor, diffIDAlgorithm) // Closes pipeReader
 			return pipeWriter
 		}
 	}
@@ -1051,8 +1062,11 @@ func (ic *imageCopier) copyLayerFromStream(ctx context.Context, srcStream io.Rea
 	// We need the defer … pipeWriter.CloseWithError() to happen HERE so that the caller can block on reading from diffIDChan
 }
 
-// diffIDComputationGoroutine reads all input from layerStream, uncompresses using decompressor if necessary, and sends its digest, and status, if any, to dest.
-func diffIDComputationGoroutine(dest chan<- diffIDResult, layerStream io.ReadCloser, decompressor compressiontypes.DecompressorFunc) {
+// diffIDComputationGoroutine reads all input from layerStream, uncompresses using decompressor if necessary, and sends its digest using algorithm, and status, if any, to dest.
+func diffIDComputationGoroutine(dest chan<- diffIDResult,
+	layerStream io.ReadCloser, decompressor compressiontypes.DecompressorFunc,
+	algorithm digest.Algorithm,
+) {
 	result := diffIDResult{
 		digest: "",
 		err:    errors.New("Internal error: unexpected panic in diffIDComputationGoroutine"),
@@ -1060,11 +1074,12 @@ func diffIDComputationGoroutine(dest chan<- diffIDResult, layerStream io.ReadClo
 	defer func() { dest <- result }()
 	defer layerStream.Close() // We do not care to bother the other end of the pipe with other failures; we send them to dest instead.
 
-	result.digest, result.err = computeDiffID(layerStream, decompressor)
+	result.digest, result.err = computeDiffID(layerStream, decompressor, algorithm)
 }
 
-// computeDiffID reads all input from layerStream, uncompresses it using decompressor if necessary, and returns its digest.
-func computeDiffID(stream io.Reader, decompressor compressiontypes.DecompressorFunc) (digest.Digest, error) {
+// computeDiffID reads all input from layerStream, uncompresses it using decompressor if necessary,
+// and returns its digest using algorithm.
+func computeDiffID(stream io.Reader, decompressor compressiontypes.DecompressorFunc, algorithm digest.Algorithm) (digest.Digest, error) {
 	if decompressor != nil {
 		s, err := decompressor(stream)
 		if err != nil {
@@ -1074,7 +1089,7 @@ func computeDiffID(stream io.Reader, decompressor compressiontypes.DecompressorF
 		stream = s
 	}
 
-	return digest.Canonical.FromReader(stream)
+	return algorithm.FromReader(stream)
 }
 
 // algorithmsByNames returns slice of Algorithms from a sequence of Algorithm Names
