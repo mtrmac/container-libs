@@ -208,6 +208,33 @@ func (m *manifestSchema2) editedImage(ctx context.Context, edits EditedImageEdit
 			return nil, err
 		}
 	}
+	if edits.LayerDiffIDs != nil {
+		var config manifest.Schema2Image
+		configBlob, err := m.ConfigBlob(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(configBlob, &config); err != nil {
+			return nil, err
+		}
+		if len(edits.LayerDiffIDs) != len(config.RootFS.DiffIDs) {
+			return nil, fmt.Errorf("layer DiffID count changed from %d to %d", len(config.RootFS.DiffIDs), len(edits.LayerDiffIDs))
+		}
+		config.RootFS.DiffIDs = edits.LayerDiffIDs // A shallow copy is fine, we only marshal and then discard the config.
+		configBlob, err = json.Marshal(config)
+		if err != nil {
+			return nil, err
+		}
+		copied.configBlob = configBlob
+
+		digestAlgorithm, err := info.Digests.Choose(digests.Situation{})
+		if err != nil {
+			return nil, err
+		}
+		copied.m.ConfigDescriptor.Digest = digestAlgorithm.FromBytes(configBlob)
+		copied.m.ConfigDescriptor.Size = int64(len(configBlob))
+		copied.m.ConfigDescriptor.URLs = nil
+	}
 	// Ignore edits.EmbeddedDockerReference: it may be set when converting from schema1 to schema2, but we really don't care.
 
 	return &copied, nil

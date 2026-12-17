@@ -10,6 +10,7 @@ import (
 	ociencspec "github.com/containers/ocicrypt/spec"
 	imgspecv1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"go.podman.io/image/v5/docker/reference"
+	"go.podman.io/image/v5/internal/digests"
 	"go.podman.io/image/v5/internal/iolimits"
 	internalManifest "go.podman.io/image/v5/internal/manifest"
 	"go.podman.io/image/v5/manifest"
@@ -180,6 +181,33 @@ func (m *manifestOCI1) editedImage(ctx context.Context, edits EditedImageEdits, 
 		if err := copied.m.UpdateLayerInfos(edits.LayerInfos); err != nil {
 			return nil, err
 		}
+	}
+	if edits.LayerDiffIDs != nil {
+		var config imgspecv1.Image
+		configBlob, err := m.ConfigBlob(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(configBlob, &config); err != nil {
+			return nil, err
+		}
+		if len(edits.LayerDiffIDs) != len(config.RootFS.DiffIDs) {
+			return nil, fmt.Errorf("layer DiffID count changed from %d to %d", len(config.RootFS.DiffIDs), len(edits.LayerDiffIDs))
+		}
+		config.RootFS.DiffIDs = edits.LayerDiffIDs // A shallow copy is fine, we only marshal and then discard the config.
+		configBlob, err = json.Marshal(config)
+		if err != nil {
+			return nil, err
+		}
+		copied.configBlob = configBlob
+
+		digestAlgorithm, err := info.Digests.Choose(digests.Situation{})
+		if err != nil {
+			return nil, err
+		}
+		copied.m.Config.Digest = digestAlgorithm.FromBytes(configBlob)
+		copied.m.Config.Size = int64(len(configBlob))
+		copied.m.Config.URLs = nil
 	}
 	// Ignore edits.EmbeddedDockerReference: it may be set when converting from schema1, but we really don't care.
 

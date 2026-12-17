@@ -146,6 +146,9 @@ func (m *manifestSchema1) editedImage(ctx context.Context, edits EditedImageEdit
 			return nil, err
 		}
 	}
+	if edits.LayerDiffIDs != nil {
+		return nil, errors.New("internal error: asked to edit layer DiffIDs of a schema1 manifest")
+	}
 	if edits.EmbeddedDockerReference != nil {
 		copied.m.Name = reference.Path(edits.EmbeddedDockerReference)
 		if tagged, isTagged := edits.EmbeddedDockerReference.(reference.NamedTagged); isTagged {
@@ -237,6 +240,7 @@ func (m *manifestSchema1) convertToManifestSchema2(edits *EditedImageEdits, info
 	if edits.LayerInfos != nil {
 		edits.LayerInfos = convertedLayerUpdates
 	}
+	edits.LayerDiffIDs = nil // We have applied them already, and anyway the count no longer matches, so they must not be used.
 	return manifestSchema2FromComponents(configDescriptor, nil, configJSON, layers), nil
 }
 
