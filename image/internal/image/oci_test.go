@@ -378,13 +378,19 @@ func TestManifestOCI1Inspect(t *testing.T) {
 }
 
 func TestManifestOCI1EditedImageNeedsLayerDiffIDs(t *testing.T) {
+	// Just a smoke-test that the code can read the data…
+	configJSON, err := os.ReadFile("fixtures/oci1-config.json")
+	require.NoError(t, err)
+	originalSrc := newOCI1ImageSource(t, "oci1-config.json", "httpd:latest")
 	for _, m := range []genericManifest{
-		manifestOCI1FromFixture(t, mocks.ForbiddenImageSource{}, "oci1.json"),
-		manifestOCI1FromComponentsLikeFixture(nil),
+		manifestOCI1FromFixture(t, originalSrc, "oci1.json"),
+		manifestOCI1FromComponentsLikeFixture(configJSON),
 	} {
-		assert.False(t, m.EditedImageNeedsLayerDiffIDs(EditedImageEdits{
+		res, err := m.EditedImageNeedsLayerDiffIDs(context.Background(), EditedImageEdits{
 			ManifestMIMEType: manifest.DockerV2Schema2MediaType,
-		}))
+		}, digests.CanonicalDefault(), "")
+		require.NoError(t, err)
+		assert.False(t, res)
 	}
 }
 

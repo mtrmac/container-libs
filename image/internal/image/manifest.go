@@ -51,10 +51,10 @@ type genericManifest interface {
 	// algorithms depends not on the current format, but possibly on the target of a conversion (if EditedImage converts
 	// to a different manifest format).
 	CanChangeLayerCompression(mimeType string) bool
-	// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(edits) needs EditedImageEdits.LayerDiffIDs.
-	// This is a horribly specific interface, but computing EditedImageEdits.LayerDiffIDs can be very expensive to compute
-	// (most importantly it forces us to download the full layers even if they are already present at the destination).
-	EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) bool
+	// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(edits) should be setting EditedImageEdits.LayerDiffIDs,
+	// given digestOptions and cannotModifyManifestReason.
+	// cannotModifyManifestReason is the reason why we cannot modify the manifest, or an empty string if we can.
+	EditedImageNeedsLayerDiffIDs(ctx context.Context, edits EditedImageEdits, digestOptions digests.Options, cannotModifyManifestReason string) (bool, error)
 	// editedImage returns a genericManifest modified according to edits.
 	// Everything in info should be provided, other fields should be set only if a modification is desired.
 	// This does not change the state of the original Image object.

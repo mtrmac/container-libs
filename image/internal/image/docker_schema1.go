@@ -101,11 +101,13 @@ func (m *manifestSchema1) Inspect(context.Context) (*types.ImageInspectInfo, err
 	return m.m.Inspect(nil)
 }
 
-// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(edits) needs EditedImageEdits.LayerDiffIDs.
-// This is a horribly specific interface, but computing EditedImageEdits.LayerDiffIDs can be very expensive to compute
-// (most importantly it forces us to download the full layers even if they are already present at the destination).
-func (m *manifestSchema1) EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) bool {
-	return (edits.ManifestMIMEType == manifest.DockerV2Schema2MediaType || edits.ManifestMIMEType == imgspecv1.MediaTypeImageManifest)
+// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(edits) should be setting EditedImageEdits.LayerDiffIDs,
+// given digestOptions and cannotModifyManifestReason.
+// cannotModifyManifestReason is the reason why we cannot modify the manifest, or an empty string if we can.
+func (m *manifestSchema1) EditedImageNeedsLayerDiffIDs(ctx context.Context, edits EditedImageEdits,
+	digestOptions digests.Options, cannotModifyManifestReason string,
+) (bool, error) {
+	return (edits.ManifestMIMEType == manifest.DockerV2Schema2MediaType || edits.ManifestMIMEType == imgspecv1.MediaTypeImageManifest), nil
 }
 
 // editedImage returns a genericManifest modified according to edits.
@@ -117,7 +119,7 @@ func (m *manifestSchema1) EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) b
 // or more edits.LayerInfos items, though retrying with a different
 // edits.ManifestMIMEType or with different CompressionOperation+CompressionAlgorithm
 // values might succeed.
-func (m *manifestSchema1) editedImage(ctx context.Context, edits EditedImageEdits, info EditedImagEditso) (genericManifest, error) {
+func (m *manifestSchema1) editedImage(ctx context.Context, edits EditedImageEdits, info EditedImageInfo) (genericManifest, error) {
 	copied := manifestSchema1{m: manifest.Schema1Clone(m.m)}
 
 	// We have 2 MIME types for schema 1, which are basically equivalent (even the un-"Signed" MIME type will be rejected if there isn’t a signature; so,

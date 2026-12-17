@@ -371,9 +371,10 @@ func TestManifestSchema1EditedImageNeedsLayerDiffIDs(t *testing.T) {
 			manifest.DockerV2Schema2MediaType:       true,
 			imgspecv1.MediaTypeImageManifest:        true,
 		} {
-			needsDiffIDs := m.EditedImageNeedsLayerDiffIDs(EditedImageEdits{
+			needsDiffIDs, err := m.EditedImageNeedsLayerDiffIDs(context.Background(), EditedImageEdits{
 				ManifestMIMEType: mt,
-			})
+			}, digests.CanonicalDefault(), "")
+			require.NoError(t, err)
 			assert.Equal(t, expected, needsDiffIDs, mt)
 		}
 	}

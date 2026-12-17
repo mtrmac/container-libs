@@ -37,7 +37,14 @@ func (i *commonImage) EditedImage(ctx context.Context, edits EditedImageEdits, i
 // This is a horribly specific interface, but computing InformationOnly.LayerDiffIDs can be very expensive to compute
 // (most importantly it forces us to download the full layers even if they are already present at the destination).
 func (i *commonImage) UpdatedImageNeedsLayerDiffIDs(options types.ManifestUpdateOptions) bool {
-	return i.genericManifest.EditedImageNeedsLayerDiffIDs(editedImageEditsFromManifestUpdateOptions(&options))
+	res, err := i.genericManifest.EditedImageNeedsLayerDiffIDs(context.Background(),
+		editedImageEditsFromManifestUpdateOptions(&options), digests.CanonicalDefault(), "")
+	if err != nil {
+		// This should fail only or failures to access the config, which will also fail later,
+		// or if info.Digests is asking for changes, which does not happen here.
+		res = false
+	}
+	return res
 }
 
 // UpdatedImage returns a types.Image modified according to options.

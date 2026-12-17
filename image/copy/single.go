@@ -218,7 +218,11 @@ func (c *copier) copySingleImage(ctx context.Context, unparsedImage *image.Unpar
 	}
 
 	// If src.EditedImageNeedsLayerDiffIDs(ic.manifestEdits) will be true, it needs to be true by the time we get here.
-	ic.diffIDsAreNeeded = src.EditedImageNeedsLayerDiffIDs(ic.manifestEdits)
+	ic.diffIDsAreNeeded, err = src.EditedImageNeedsLayerDiffIDs(ctx, ic.manifestEdits, c.options.digestOptions,
+		ic.cannotModifyManifestReason)
+	if err != nil {
+		return copySingleImageResult{}, err
+	}
 
 	// If enabled, fetch and compare the destination's manifest. And as an optimization skip updating the destination iff equal
 	if c.options.OptimizeDestinationImageAlreadyExists {
@@ -614,14 +618,22 @@ func (ic *imageCopier) copyUpdatedConfigAndManifest(ctx context.Context, instanc
 		if ic.cannotModifyManifestReason != "" {
 			return nil, "", fmt.Errorf("Internal error: copy needs an updated manifest but that was known to be forbidden: %q", ic.cannotModifyManifestReason)
 		}
-		if !ic.diffIDsAreNeeded && ic.src.EditedImageNeedsLayerDiffIDs(ic.manifestEdits) {
-			// We have set ic.diffIDsAreNeeded based on the preferred MIME type returned by determineManifestConversion.
-			// So, this can only happen if we are trying to upload using one of the other MIME type candidates.
-			// Because EditedImageNeedsLayerDiffIDs is true only when converting from s1 to s2, this case should only arise
-			// when ic.c.dest.SupportedManifestMIMETypes() includes both s1 and s2, the upload using s1 failed, and we are now trying s2.
-			// Supposedly s2-only registries do not exist or are extremely rare, so failing with this error message is good enough for now.
-			// If handling such registries turns out to be necessary, we could compute ic.diffIDsAreNeeded based on the full list of manifest MIME type candidates.
-			return nil, "", fmt.Errorf("Can not convert image to %s, preparing DiffIDs for this case is not supported", ic.manifestEdits.ManifestMIMEType)
+		if !ic.diffIDsAreNeeded {
+			needsDiffIDs, err := ic.src.EditedImageNeedsLayerDiffIDs(ctx, ic.manifestEdits, ic.c.options.digestOptions, ic.cannotModifyManifestReason)
+			if err != nil {
+				return nil, "", err
+			}
+			if needsDiffIDs {
+				// We have set ic.diffIDsAreNeeded based on the preferred MIME type returned by determineManifestConversion.
+				// So, this can only happen if we are trying to upload using one of the other MIME type candidates.
+				// FIXME: update
+				// Because EditedImageNeedsLayerDiffIDs is true only when converting from s1 to s2, this case should only arise
+				// when ic.c.dest.SupportedManifestMIMETypes() includes both s1 and s2, the upload using s1 failed, and we are now trying s2.
+				// Supposedly s2-only registries do not exist or are extremely rare, so failing with this error message is good enough for now.
+				// If handling such registries turns out to be necessary, we could compute ic.diffIDsAreNeeded based on the full list of manifest MIME type candidates.
+				return nil, "", fmt.Errorf("Can not convert image to %s, preparing DiffIDs for this case is not supported", ic.manifestEdits.ManifestMIMEType)
+			}
+			// FIXME: If we did compute diffIDs but we are not trying schema1, remove them from edits, because it will fail.
 		}
 		pi, err := pendingImage.EditedImage(ctx, ic.manifestEdits, ic.manifestEditInfo)
 		if err != nil {

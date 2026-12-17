@@ -328,9 +328,11 @@ func TestManifestSchema2EditedImageNeedsLayerDiffIDs(t *testing.T) {
 		manifestSchema2FromFixture(t, mocks.ForbiddenImageSource{}, "schema2.json", false),
 		manifestSchema2FromComponentsLikeFixture(nil),
 	} {
-		assert.False(t, m.EditedImageNeedsLayerDiffIDs(EditedImageEdits{
+		res, err := m.EditedImageNeedsLayerDiffIDs(context.Background(), EditedImageEdits{
 			ManifestMIMEType: manifest.DockerV2Schema1SignedMediaType,
-		}))
+		}, digests.CanonicalDefault(), "")
+		require.NoError(t, err)
+		assert.False(t, res)
 	}
 }
 

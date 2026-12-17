@@ -157,11 +157,43 @@ func (m *manifestSchema2) Inspect(ctx context.Context) (*types.ImageInspectInfo,
 	return m.m.Inspect(getter)
 }
 
-// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(edits) needs EditedImageEdits.LayerDiffIDs.
-// This is a horribly specific interface, but computing EditedImageEdits.LayerDiffIDs can be very expensive to compute
-// (most importantly it forces us to download the full layers even if they are already present at the destination).
-func (m *manifestSchema2) EditedImageNeedsLayerDiffIDs(edits EditedImageEdits) bool {
-	return false
+// EditedImageNeedsLayerDiffIDs returns true iff EditedImage(edits) should be setting EditedImageEdits.LayerDiffIDs,
+// given digestOptions and cannotModifyManifestReason.
+// cannotModifyManifestReason is the reason why we cannot modify the manifest, or an empty string if we can.
+func (m *manifestSchema2) EditedImageNeedsLayerDiffIDs(ctx context.Context, edits EditedImageEdits,
+	digestOptions digests.Options, cannotModifyManifestReason string,
+) (bool, error) {
+	if edits.ManifestMIMEType == manifest.DockerV2Schema1MediaType ||
+		edits.ManifestMIMEType == manifest.DockerV2Schema1SignedMediaType {
+		return false, nil // Schema1 does not record DiffIDs, so their digest algorithm does not matter.
+	}
+
+	// FIXME: Share the config parsing code in a helper
+	var config manifest.Schema2Image
+	configBlob, err := m.ConfigBlob(ctx)
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(configBlob, &config); err != nil {
+		return false, err
+	}
+
+	for _, diffID := range config.RootFS.DiffIDs {
+		if err := diffID.Validate(); err != nil {
+			return false, fmt.Errorf("invalid DiffID %q: %w", diffID, err)
+		}
+		algo, err := digestOptions.Choose(digests.Situation{
+			Preexisting:                 diffID,
+			CannotChangeAlgorithmReason: cannotModifyManifestReason,
+		})
+		if err != nil {
+			return false, fmt.Errorf("choosing digest algorithm for a DiffID originally %q: %w", diffID.Algorithm(), err)
+		}
+		if algo != diffID.Algorithm() {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // editedImage returns a genericManifest modified according to edits.
